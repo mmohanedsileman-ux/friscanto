@@ -51,6 +51,7 @@ import {
   monthlyClosingSchema,
   passwordOnlySchema,
   setupPasswordSchema,
+  updateDrawerOpeningCashSchema,
   updateMenuItemSchema,
   updateOrderStatusSchema,
   updateStoreSettingsSchema,
@@ -529,6 +530,7 @@ export function createApiApp(): express.Express {
         monthlyClosings: db.monthlyClosings,
         storeSettings: db.storeSettings,
         drawerOpenedAtIso: db.drawerOpenedAtIso,
+        drawerOpeningCash: db.drawerOpeningCash,
         managedByEnv: Boolean(getEnvAdminPassword()),
         storageMode: getStorageMode(),
       });
@@ -738,6 +740,27 @@ export function createApiApp(): express.Express {
     })
   );
 
+  // Save Open Drawer Opening Cash (Persisted across tab switches, reloads, and devices until drawer is closed)
+  app.put(
+    '/api/admin/drawer/opening-cash',
+    requireAdmin,
+    asyncHandler(async (req: Request, res: Response) => {
+      const parsed = updateDrawerOpeningCashSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: formatZodError(parsed.error) });
+        return;
+      }
+      const nextAmount = Number(parsed.data.openingCash.toFixed(2));
+      await withDbLock(async () => {
+        const db = await loadDatabase();
+        db.drawerOpeningCash = nextAmount;
+        await saveDatabase(db);
+      });
+      auditLog('drawer_opening_cash_updated', req, { openingCash: nextAmount });
+      res.json({ drawerOpeningCash: nextAmount });
+    })
+  );
+
   // Close Open Drawer Manually (Optional — never tied to 24h cycle; server computes authoritative totals & archives closing by date)
   app.post(
     '/api/admin/daily-closings/close-drawer',
@@ -875,6 +898,7 @@ export function createApiApp(): express.Express {
 
         db.dailyClosings.unshift(closing);
         db.drawerOpenedAtIso = nowIso;
+        db.drawerOpeningCash = 0;
         await saveDatabase(db);
         return { closing, drawerOpenedAtIso: nowIso };
       });
@@ -1259,6 +1283,7 @@ export function createApiApp(): express.Express {
         db.dailyClosings = [];
         db.monthlyClosings = [];
         db.drawerOpenedAtIso = new Date().toISOString();
+        db.drawerOpeningCash = 0;
         await saveDatabase(db);
       });
       auditLog('test_data_reset', req);

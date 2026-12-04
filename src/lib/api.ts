@@ -121,6 +121,7 @@ export interface AdminBootstrapResponse {
   monthlyClosings: MonthlyClosing[];
   storeSettings: StoreSettings;
   drawerOpenedAtIso?: string;
+  drawerOpeningCash?: number;
   managedByEnv: boolean;
   storageMode?: 'cloud_kv' | 'local_file' | 'tmp_ephemeral';
 }
@@ -197,6 +198,17 @@ export interface CloseDrawerInput {
   actualCash: number | null;
   shiftLabel: string;
   notes: string;
+}
+
+export function saveDrawerOpeningCash(
+  token: string,
+  openingCash: number
+): Promise<{ drawerOpeningCash: number }> {
+  return apiRequest<{ drawerOpeningCash: number }>('/api/admin/drawer/opening-cash', {
+    method: 'PUT',
+    token,
+    body: { openingCash },
+  });
 }
 
 export function closeDrawerManually(

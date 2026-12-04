@@ -103,6 +103,12 @@ export const createExpenseSchema = z
   })
   .strict();
 
+export const updateDrawerOpeningCashSchema = z
+  .object({
+    openingCash: z.number().finite().min(0, 'رصيد البداية يجب أن يكون 0 أو أكثر.').max(10000000),
+  })
+  .strict();
+
 export const closeDrawerSchema = z
   .object({
     dateKey: z.string().regex(DATE_KEY_RE, 'تاريخ التقفيل غير صالح.'),

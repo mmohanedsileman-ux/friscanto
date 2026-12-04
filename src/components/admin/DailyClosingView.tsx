@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Trash2,
@@ -28,6 +28,7 @@ import {
   closeDrawerManually,
   createExpense,
   deleteExpense,
+  saveDrawerOpeningCash,
   UnauthorizedError,
 } from '../../lib/api';
 
@@ -36,6 +37,8 @@ interface DailyClosingViewProps {
   expenses: Expense[];
   dailyClosings: DailyClosing[];
   drawerOpenedAtIso?: string;
+  drawerOpeningCash: number;
+  onDrawerOpeningCashChange: (next: number) => void;
   settings: StoreSettings;
   authToken: string;
   onDataChanged: () => Promise<void>;
@@ -71,6 +74,8 @@ export function DailyClosingView({
   expenses,
   dailyClosings,
   drawerOpenedAtIso,
+  drawerOpeningCash,
+  onDrawerOpeningCashChange,
   settings,
   authToken,
   onDataChanged,
@@ -83,13 +88,103 @@ export function DailyClosingView({
   const [lookupDate, setLookupDate] = useState(todayKey);
   const [selectedClosingId, setSelectedClosingId] = useState<string | null>(null);
 
-  const [openingCashInput, setOpeningCashInput] = useState('0');
+  const [openingCashInput, setOpeningCashInput] = useState(() =>
+    String(drawerOpeningCash ?? 0)
+  );
+  const [openingCashStatus, setOpeningCashStatus] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const lastSavedOpeningRef = useRef<number>(drawerOpeningCash ?? 0);
+  const pendingOpeningRef = useRef<number | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
   const [actualCashInput, setActualCashInput] = useState('');
   const [shiftLabelInput, setShiftLabelInput] = useState('');
   const [closingNotes, setClosingNotes] = useState('');
   const [savingClosing, setSavingClosing] = useState(false);
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Sync local input when server-loaded drawerOpeningCash changes (e.g. initial load or after drawer close)
+  useEffect(() => {
+    const serverVal = Number.isFinite(drawerOpeningCash) ? drawerOpeningCash : 0;
+    if (pendingOpeningRef.current === null && serverVal !== lastSavedOpeningRef.current) {
+      lastSavedOpeningRef.current = serverVal;
+      setOpeningCashInput(String(serverVal));
+    }
+  }, [drawerOpeningCash]);
+
+  const persistOpeningCash = useCallback(
+    async (amount: number) => {
+      const safe = Number(Math.max(0, Math.min(10000000, amount)).toFixed(2));
+      if (safe === lastSavedOpeningRef.current) {
+        pendingOpeningRef.current = null;
+        return;
+      }
+      setOpeningCashStatus('saving');
+      try {
+        const res = await saveDrawerOpeningCash(authToken, safe);
+        lastSavedOpeningRef.current = res.drawerOpeningCash;
+        pendingOpeningRef.current = null;
+        onDrawerOpeningCashChange(res.drawerOpeningCash);
+        setOpeningCashStatus('saved');
+      } catch (error) {
+        if (error instanceof UnauthorizedError) {
+          onUnauthorized();
+          return;
+        }
+        setOpeningCashStatus('idle');
+        setErrorMsg(
+          error instanceof Error ? error.message : 'تعذر حفظ رصيد بداية الدرج.'
+        );
+      }
+    },
+    [authToken, onDrawerOpeningCashChange, onUnauthorized]
+  );
+
+  // Flush any pending unsaved opening cash if user navigates away before debounce fires
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      if (pendingOpeningRef.current !== null && pendingOpeningRef.current !== lastSavedOpeningRef.current) {
+        const amountToFlush = pendingOpeningRef.current;
+        pendingOpeningRef.current = null;
+        void saveDrawerOpeningCash(authToken, amountToFlush).catch(() => undefined);
+      }
+    };
+  }, [authToken]);
+
+  const handleOpeningCashChange = (raw: string) => {
+    setOpeningCashInput(raw);
+    const parsed = raw.trim() === '' ? 0 : Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 10000000) return;
+    const safe = Number(parsed.toFixed(2));
+    pendingOpeningRef.current = safe;
+    onDrawerOpeningCashChange(safe);
+    setOpeningCashStatus('saving');
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null;
+      void persistOpeningCash(safe);
+    }, 450);
+  };
+
+  const handleOpeningCashBlur = () => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const parsed = openingCashInput.trim() === '' ? 0 : Number(openingCashInput);
+    const safe =
+      Number.isFinite(parsed) && parsed >= 0 && parsed <= 10000000
+        ? Number(parsed.toFixed(2))
+        : lastSavedOpeningRef.current;
+    setOpeningCashInput(String(safe));
+    onDrawerOpeningCashChange(safe);
+    void persistOpeningCash(safe);
+  };
 
   // New Expense Form State (added directly into the currently open drawer)
   const [expTitle, setExpTitle] = useState('');
@@ -322,7 +417,15 @@ export function DailyClosingView({
         notes: closingNotes.trim().slice(0, 400),
       });
 
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      pendingOpeningRef.current = null;
+      lastSavedOpeningRef.current = 0;
+      onDrawerOpeningCashChange(0);
       setOpeningCashInput('0');
+      setOpeningCashStatus('idle');
       setActualCashInput('');
       setShiftLabelInput('');
       setClosingNotes('');
@@ -713,15 +816,29 @@ export function DailyClosingView({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-semibold text-[#52584D] mb-1">
-                    رصيد بداية الدرج (العهدة)
-                  </label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-xs font-semibold text-[#52584D]">
+                      رصيد بداية الدرج (العهدة)
+                    </label>
+                    {openingCashStatus === 'saving' && (
+                      <span className="text-[11px] font-semibold text-amber-700">
+                        جاري الحفظ...
+                      </span>
+                    )}
+                    {openingCashStatus === 'saved' && (
+                      <span className="text-[11px] font-semibold text-[#15803D]">
+                        تم الحفظ تلقائياً ✓
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="number"
                     min={0}
+                    max={10000000}
                     step="any"
                     value={openingCashInput}
-                    onChange={(e) => setOpeningCashInput(e.target.value)}
+                    onChange={(e) => handleOpeningCashChange(e.target.value)}
+                    onBlur={handleOpeningCashBlur}
                     className="w-full px-3.5 py-2.5 text-sm font-mono-num bg-[#FAFAF8] border border-[#DEDCD3] rounded-xl focus:outline-none focus:border-[#15803D]"
                   />
                 </div>

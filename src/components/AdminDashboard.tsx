@@ -82,6 +82,7 @@ export function AdminDashboard({
   const [monthlyClosings, setMonthlyClosings] = useState<MonthlyClosing[]>([]);
   const [adminSettings, setAdminSettings] = useState<StoreSettings>(settings);
   const [drawerOpenedAtIso, setDrawerOpenedAtIso] = useState<string | undefined>(undefined);
+  const [drawerOpeningCash, setDrawerOpeningCash] = useState<number>(0);
   const [envManaged, setEnvManaged] = useState(managedByEnv);
   const [storageMode, setStorageMode] = useState<'cloud_kv' | 'local_file' | 'tmp_ephemeral' | null>(null);
   const [loadingError, setLoadingError] = useState<string | null>(null);
@@ -111,6 +112,7 @@ export function AdminDashboard({
       setMonthlyClosings(data.monthlyClosings);
       setAdminSettings(data.storeSettings);
       setDrawerOpenedAtIso(data.drawerOpenedAtIso);
+      setDrawerOpeningCash(data.drawerOpeningCash ?? 0);
       setEnvManaged(data.managedByEnv);
       setStorageMode(data.storageMode ?? null);
       setMenuLoaded(true);
@@ -470,6 +472,8 @@ export function AdminDashboard({
               expenses={expenses}
               dailyClosings={dailyClosings}
               drawerOpenedAtIso={drawerOpenedAtIso}
+              drawerOpeningCash={drawerOpeningCash}
+              onDrawerOpeningCashChange={setDrawerOpeningCash}
               settings={adminSettings}
               authToken={authToken}
               onDataChanged={loadAdminData}
