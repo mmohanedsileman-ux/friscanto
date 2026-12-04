@@ -11,6 +11,8 @@ import {
   Receipt,
   Clock,
   X,
+  Sparkles,
+  Tag,
 } from 'lucide-react';
 import {
   CATEGORY_LABELS,
@@ -22,10 +24,12 @@ import {
   ORDER_STATUS_LABELS,
   ORDER_TYPE_LABELS,
   PAYMENT_METHOD_LABELS,
+  type DailyClosing,
   type MenuCategory,
   type MenuItem,
   type Order,
   type OrderItem,
+  type OrderItemAddon,
   type OrderStatus,
   type OrderType,
   type PaymentMethod,
@@ -38,6 +42,7 @@ import { SafeImage } from '../SafeImage';
 interface PosViewProps {
   menuItems: MenuItem[];
   orders: Order[];
+  dailyClosings: DailyClosing[];
   settings: StoreSettings;
   authToken: string;
   onDataChanged: () => Promise<void>;
@@ -47,19 +52,41 @@ interface PosViewProps {
 export const RECEIPT_COPIES = 2;
 
 interface CartLine {
-  item: MenuItem;
+  lineKey: string;
+  itemId: string;
+  name: string;
+  category: MenuCategory;
+  unitPrice: number;
   quantity: number;
+  imageUrl?: string;
+  isCustom: boolean;
+  addons: OrderItemAddon[];
+}
+
+function getAddonsPerUnit(addons?: OrderItemAddon[]): number {
+  if (!addons || addons.length === 0) return 0;
+  return addons.reduce((sum, a) => sum + (Number(a.price) || 0), 0);
+}
+
+function getLineUnitTotal(line: CartLine): number {
+  return Number((line.unitPrice + getAddonsPerUnit(line.addons)).toFixed(2));
+}
+
+function getLineTotal(line: CartLine): number {
+  return Number((getLineUnitTotal(line) * line.quantity).toFixed(2));
 }
 
 export function PosView({
   menuItems,
   orders,
+  dailyClosings,
   settings,
   authToken,
   onDataChanged,
   onUnauthorized,
 }: PosViewProps) {
   const [subView, setSubView] = useState<'new_order' | 'today_orders'>('new_order');
+  const [ordersScope, setOrdersScope] = useState<'open_drawer' | 'today' | 'all'>('open_drawer');
   const [categoryFilter, setCategoryFilter] = useState<'all' | MenuCategory>('all');
   const [search, setSearch] = useState('');
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -76,6 +103,22 @@ export function PosView({
   const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
   const isPrintingRef = useRef(false);
   const printCleanupRef = useRef<(() => void) | null>(null);
+
+  // Special / Custom Order & Free Add-on Composer State
+  const [customPanelOpen, setCustomPanelOpen] = useState(false);
+  const [customMode, setCustomMode] = useState<'special_order' | 'standalone_addon'>('special_order');
+  const [customName, setCustomName] = useState('');
+  const [customPrice, setCustomPrice] = useState('');
+  const [customQty, setCustomQty] = useState('1');
+  const [draftAddonName, setDraftAddonName] = useState('');
+  const [draftAddonPrice, setDraftAddonPrice] = useState('');
+  const [draftCustomAddons, setDraftCustomAddons] = useState<OrderItemAddon[]>([]);
+  const [customError, setCustomError] = useState<string | null>(null);
+
+  // Inline Per-Cart-Line Add-on Editor State
+  const [activeAddonLineKey, setActiveAddonLineKey] = useState<string | null>(null);
+  const [inlineAddonName, setInlineAddonName] = useState('');
+  const [inlineAddonPrice, setInlineAddonPrice] = useState('');
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -133,6 +176,48 @@ export function PosView({
 
   const todayKey = getLocalDateKey();
 
+  const legacyClosedDates = useMemo(
+    () =>
+      new Set(
+        dailyClosings
+          .filter((c) => c.closingMode !== 'manual_drawer')
+          .map((c) => c.dateKey)
+      ),
+    [dailyClosings]
+  );
+
+  const openDrawerOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) => !o.closingId && !legacyClosedDates.has(o.dateKey)
+      ),
+    [orders, legacyClosedDates]
+  );
+
+  const todayOrders = useMemo(
+    () => orders.filter((o) => o.dateKey === todayKey),
+    [orders, todayKey]
+  );
+
+  const scopedOrdersList = useMemo(() => {
+    if (ordersScope === 'open_drawer') return openDrawerOrders;
+    if (ordersScope === 'today') return todayOrders;
+    return orders;
+  }, [ordersScope, openDrawerOrders, todayOrders, orders]);
+
+  const filteredOrdersList = useMemo(() => {
+    if (statusFilter === 'all') return scopedOrdersList;
+    return scopedOrdersList.filter((o) => o.status === statusFilter);
+  }, [scopedOrdersList, statusFilter]);
+
+  const openDrawerActiveSales = useMemo(
+    () =>
+      openDrawerOrders
+        .filter((o) => o.status !== 'cancelled')
+        .reduce((sum, o) => sum + o.total, 0),
+    [openDrawerOrders]
+  );
+
   const itemImageLookup = useMemo(() => {
     const map = new Map<string, string>();
     for (const m of menuItems) {
@@ -166,32 +251,14 @@ export function PosView({
     });
   }, [availableMenu, categoryFilter, search]);
 
-  const todayOrders = useMemo(
-    () => orders.filter((o) => o.dateKey === todayKey),
-    [orders, todayKey]
-  );
-
-  const filteredTodayOrders = useMemo(() => {
-    if (statusFilter === 'all') return todayOrders;
-    return todayOrders.filter((o) => o.status === statusFilter);
-  }, [todayOrders, statusFilter]);
-
-  const todayActiveSales = useMemo(
-    () =>
-      todayOrders
-        .filter((o) => o.status !== 'cancelled')
-        .reduce((sum, o) => sum + o.total, 0),
-    [todayOrders]
-  );
-
   const subtotal = useMemo(
-    () => cart.reduce((sum, line) => sum + line.item.price * line.quantity, 0),
+    () => Number(cart.reduce((sum, line) => sum + getLineTotal(line), 0).toFixed(2)),
     [cart]
   );
 
   const rawDiscount = Math.max(0, Number(discountInput) || 0);
   const discount = Math.min(rawDiscount, subtotal);
-  const total = Math.max(0, subtotal - discount);
+  const total = Math.max(0, Number((subtotal - discount).toFixed(2)));
   const totalItemCount = useMemo(
     () => cart.reduce((sum, line) => sum + line.quantity, 0),
     [cart]
@@ -199,24 +266,183 @@ export function PosView({
 
   const addToCart = (item: MenuItem) => {
     setCart((prev) => {
-      const existing = prev.find((l) => l.item.id === item.id);
+      const existing = prev.find(
+        (l) => !l.isCustom && l.itemId === item.id && l.addons.length === 0
+      );
       if (existing) {
         return prev.map((l) =>
-          l.item.id === item.id
+          l.lineKey === existing.lineKey
             ? { ...l, quantity: Math.min(200, l.quantity + 1) }
             : l
         );
       }
       if (prev.length >= 30) return prev;
-      return [...prev, { item, quantity: 1 }];
+      return [
+        ...prev,
+        {
+          lineKey: `menu_${item.id}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          itemId: item.id,
+          name: item.name,
+          category: item.category,
+          unitPrice: item.price,
+          quantity: 1,
+          imageUrl: item.imageUrl,
+          isCustom: false,
+          addons: [],
+        },
+      ];
     });
   };
 
-  const updateQty = (itemId: string, delta: number) => {
+  const handleAddDraftAddon = () => {
+    setCustomError(null);
+    const trimmedName = draftAddonName.trim();
+    const parsedPrice = draftAddonPrice.trim() === '' ? 0 : Number(draftAddonPrice);
+    if (!trimmedName) {
+      setCustomError('اكتب نوع الإضافة أولاً.');
+      return;
+    }
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0 || parsedPrice > 100000) {
+      setCustomError('أدخل سعراً صحيحاً للإضافة (0 أو أكثر).');
+      return;
+    }
+    if (draftCustomAddons.length >= 15) {
+      setCustomError('الحد الأقصى هو 15 إضافة للصنف الواحد.');
+      return;
+    }
+    setDraftCustomAddons((prev) => [
+      ...prev,
+      { name: trimmedName.slice(0, 80), price: Number(parsedPrice.toFixed(2)) },
+    ]);
+    setDraftAddonName('');
+    setDraftAddonPrice('');
+  };
+
+  const handleAddCustomLineToCart = (e: React.FormEvent) => {
+    e.preventDefault();
+    setCustomError(null);
+
+    if (cart.length >= 30) {
+      setCustomError('وصلت السلة للحد الأقصى (30 صنفاً).');
+      return;
+    }
+
+    const trimmedName = customName.trim();
+    const parsedPrice = Number(customPrice);
+    const parsedQty = Math.max(1, Math.min(200, Math.floor(Number(customQty) || 1)));
+
+    if (!trimmedName) {
+      setCustomError(
+        customMode === 'special_order'
+          ? 'اكتب اسم أو وصف الأوردر الخاص.'
+          : 'اكتب نوع الإضافة أولاً.'
+      );
+      return;
+    }
+
+    if (customPrice.trim() === '' || !Number.isFinite(parsedPrice) || parsedPrice < 0 || parsedPrice > 100000) {
+      setCustomError('أدخل سعراً صحيحاً (رقم يساوي 0 أو أكثر).');
+      return;
+    }
+
+    // If cashier typed a pending draft add-on without clicking "+", include it cleanly if valid
+    const finalAddons = [...draftCustomAddons];
+    if (customMode === 'special_order' && draftAddonName.trim()) {
+      const pendingAddonPrice = draftAddonPrice.trim() === '' ? 0 : Number(draftAddonPrice);
+      if (Number.isFinite(pendingAddonPrice) && pendingAddonPrice >= 0 && pendingAddonPrice <= 100000 && finalAddons.length < 15) {
+        finalAddons.push({
+          name: draftAddonName.trim().slice(0, 80),
+          price: Number(pendingAddonPrice.toFixed(2)),
+        });
+      }
+    }
+
+    const suffix = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const newLine: CartLine = {
+      lineKey: `custom_${suffix}`,
+      itemId: `custom_${suffix}`,
+      name:
+        customMode === 'standalone_addon'
+          ? `إضافة: ${trimmedName}`.slice(0, 100)
+          : trimmedName.slice(0, 100),
+      category: customMode === 'standalone_addon' ? 'addons' : 'fruit_salad',
+      unitPrice: Number(parsedPrice.toFixed(2)),
+      quantity: parsedQty,
+      isCustom: true,
+      addons: customMode === 'special_order' ? finalAddons : [],
+    };
+
+    setCart((prev) => [...prev, newLine]);
+    setCustomName('');
+    setCustomPrice('');
+    setCustomQty('1');
+    setDraftAddonName('');
+    setDraftAddonPrice('');
+    setDraftCustomAddons([]);
+    setCustomError(null);
+    setFeedback(
+      customMode === 'special_order'
+        ? `تمت إضافة الأوردر الخاص «${newLine.name}» للفاتورة`
+        : `تمت إضافة «${newLine.name}» للفاتورة`
+    );
+  };
+
+  const handleAttachInlineAddon = (lineKey: string) => {
+    const trimmedName = inlineAddonName.trim();
+    const parsedPrice = inlineAddonPrice.trim() === '' ? 0 : Number(inlineAddonPrice);
+    if (!trimmedName) {
+      setErrorMsg('اكتب نوع الإضافة قبل الحفظ.');
+      return;
+    }
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0 || parsedPrice > 100000) {
+      setErrorMsg('أدخل سعراً صحيحاً للإضافة (0 أو أكثر).');
+      return;
+    }
+    setErrorMsg(null);
+    setCart((prev) =>
+      prev.map((line) => {
+        if (line.lineKey !== lineKey) return line;
+        if (line.addons.length >= 15) return line;
+        return {
+          ...line,
+          addons: [
+            ...line.addons,
+            { name: trimmedName.slice(0, 80), price: Number(parsedPrice.toFixed(2)) },
+          ],
+        };
+      })
+    );
+    setInlineAddonName('');
+    setInlineAddonPrice('');
+  };
+
+  const handleRemoveAddonFromLine = (lineKey: string, addonIndex: number) => {
+    setCart((prev) =>
+      prev.map((line) =>
+        line.lineKey === lineKey
+          ? { ...line, addons: line.addons.filter((_, idx) => idx !== addonIndex) }
+          : line
+      )
+    );
+  };
+
+  const handleUpdateCustomLinePrice = (lineKey: string, nextRawPrice: string) => {
+    const parsed = Number(nextRawPrice);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100000) return;
+    setCart((prev) =>
+      prev.map((line) =>
+        line.lineKey === lineKey && line.isCustom
+          ? { ...line, unitPrice: Number(parsed.toFixed(2)) }
+          : line
+      )
+    );
+  };
+
+  const updateQty = (lineKey: string, delta: number) => {
     setCart((prev) =>
       prev
         .map((l) =>
-          l.item.id === itemId ? { ...l, quantity: l.quantity + delta } : l
+          l.lineKey === lineKey ? { ...l, quantity: l.quantity + delta } : l
         )
         .filter((l) => l.quantity > 0)
     );
@@ -227,6 +453,9 @@ export function PosView({
     setCustomerName('');
     setDiscountInput('');
     setNotes('');
+    setActiveAddonLineKey(null);
+    setInlineAddonName('');
+    setInlineAddonPrice('');
   };
 
   const handleSubmitOrder = async () => {
@@ -240,12 +469,17 @@ export function PosView({
     const monthKey = getLocalMonthKey(now);
 
     const orderItems: OrderItem[] = cart.slice(0, 30).map((line) => ({
-      itemId: line.item.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128),
-      name: line.item.name.slice(0, 100),
-      category: line.item.category,
-      unitPrice: Number(line.item.price),
+      itemId: line.itemId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128),
+      name: line.name.slice(0, 100),
+      category: line.category,
+      unitPrice: Number(line.unitPrice.toFixed(2)),
       quantity: Math.min(200, Math.max(1, line.quantity)),
-      lineTotal: Number((line.item.price * line.quantity).toFixed(2)),
+      lineTotal: getLineTotal(line),
+      isCustom: line.isCustom,
+      addons: line.addons.map((a) => ({
+        name: a.name.slice(0, 80),
+        price: Number(a.price.toFixed(2)),
+      })),
     }));
 
     try {
@@ -288,9 +522,19 @@ export function PosView({
     }
   };
 
+  const draftPreviewTotal = useMemo(() => {
+    const base = Math.max(0, Number(customPrice) || 0);
+    const qty = Math.max(1, Math.floor(Number(customQty) || 1));
+    const addonsSum =
+      customMode === 'special_order'
+        ? draftCustomAddons.reduce((s, a) => s + a.price, 0)
+        : 0;
+    return Number(((base + addonsSum) * qty).toFixed(2));
+  }, [customPrice, customQty, customMode, draftCustomAddons]);
+
   return (
     <div className="space-y-6">
-      {/* Sub-navigation & Live Today Summary */}
+      {/* Sub-navigation & Live Open Drawer Summary */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#E5E3DC]">
         <div className="flex items-center gap-1 p-1 bg-[#EFECE4] rounded-xl w-fit">
           <button
@@ -313,22 +557,22 @@ export function PosView({
                 : 'text-[#52584D] hover:text-[#171916]'
             }`}
           >
-            أوردرات اليوم ({todayOrders.length})
+            أوردرات الدرج المفتوح ({openDrawerOrders.length})
           </button>
         </div>
 
         <div className="flex items-center gap-6 text-sm">
           <div>
-            <span className="text-[#676D62] ml-2">مبيعات اليوم:</span>
+            <span className="text-[#676D62] ml-2">مبيعات الدرج المفتوح:</span>
             <span className="font-mono-num font-bold text-[#14532D]">
-              {formatCurrency(todayActiveSales, settings.currency)}
+              {formatCurrency(openDrawerActiveSales, settings.currency)}
             </span>
           </div>
           <div className="hidden sm:block text-[#DEDCD3]">|</div>
           <div>
-            <span className="text-[#676D62] ml-2">أوردرات اليوم:</span>
+            <span className="text-[#676D62] ml-2">أوردرات مفتوحة:</span>
             <span className="font-mono-num font-bold text-[#171916]">
-              {todayOrders.filter((o) => o.status !== 'cancelled').length}
+              {openDrawerOrders.filter((o) => o.status !== 'cancelled').length}
             </span>
           </div>
         </div>
@@ -365,7 +609,7 @@ export function PosView({
 
       {subView === 'new_order' ? (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-          {/* Product Picker Grid */}
+          {/* Product Picker Grid + Special Order & Free Add-on Composer */}
           <div className="xl:col-span-7 space-y-4">
             <div className="flex flex-col sm:flex-row gap-3">
               <div className="relative flex-1">
@@ -378,47 +622,271 @@ export function PosView({
                   className="w-full pr-10 pl-4 py-2.5 text-sm bg-white border border-[#DEDCD3] rounded-xl focus:outline-none focus:border-[#15803D]"
                 />
               </div>
-              {presentCategories.length > 1 && (
-                <div className="flex items-center gap-1.5 overflow-x-auto">
+
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomPanelOpen((v) => !v);
+                  setCustomError(null);
+                }}
+                className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold whitespace-nowrap smooth-settle cursor-pointer border ${
+                  customPanelOpen
+                    ? 'bg-[#171916] text-white border-[#171916]'
+                    : 'bg-[#FEF9E7] text-[#7A4D00] border-[#E8CF8A] hover:bg-[#FDF2CE]'
+                }`}
+              >
+                <Sparkles className="w-4 h-4" />
+                <span>أوردر خاص + إضافات</span>
+              </button>
+            </div>
+
+            {/* Special Order & Free-Text Add-on Builder Card */}
+            {customPanelOpen && (
+              <div className="bg-white border-2 border-[#15803D]/30 rounded-2xl p-4 sm:p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#EFECE4]">
+                  <div>
+                    <h3 className="font-display text-base font-bold text-[#14532D]">
+                      أوردر خاص وإضافات حرة (تحديد السعر حسب اختيارك)
+                    </h3>
+                    <p className="text-xs text-[#676D62] mt-0.5">
+                      اكتب اسم الطلب الخاص أو نوع الإضافة بحرية من غير التقيد بالمنيو، وحدد السعر المناسب.
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => setCategoryFilter('all')}
+                    onClick={() => setCustomPanelOpen(false)}
+                    className="p-1.5 rounded-lg text-[#676D62] hover:bg-[#F3F2EC] cursor-pointer"
+                    aria-label="إغلاق"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5 p-1 bg-[#F3F2EC] rounded-xl w-fit">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomMode('special_order');
+                      setCustomError(null);
+                    }}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer smooth-settle ${
+                      customMode === 'special_order'
+                        ? 'bg-white text-[#14532D]'
+                        : 'text-[#52584D] hover:text-[#171916]'
+                    }`}
+                  >
+                    أوردر خاص بسعر مخصص
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomMode('standalone_addon');
+                      setCustomError(null);
+                    }}
+                    className={`px-3.5 py-2 rounded-lg text-xs font-bold cursor-pointer smooth-settle ${
+                      customMode === 'standalone_addon'
+                        ? 'bg-white text-[#14532D]'
+                        : 'text-[#52584D] hover:text-[#171916]'
+                    }`}
+                  >
+                    إضافة حرة مستقلة
+                  </button>
+                </div>
+
+                {customError && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 font-semibold">
+                    {customError}
+                  </div>
+                )}
+
+                <form onSubmit={handleAddCustomLineToCart} className="space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                    <div className="sm:col-span-6">
+                      <label className="block text-xs font-semibold text-[#52584D] mb-1">
+                        {customMode === 'special_order'
+                          ? 'اسم / وصف الأوردر الخاص *'
+                          : 'نوع الإضافة (اكتب أي إضافة) *'}
+                      </label>
+                      <input
+                        type="text"
+                        maxLength={100}
+                        value={customName}
+                        onChange={(e) => setCustomName(e.target.value)}
+                        placeholder={
+                          customMode === 'special_order'
+                            ? 'مثال: بوكس فواكه مخصص، طبق سبيشال كبير...'
+                            : 'مثال: صوص لوتس، مكسرات فستق، عسل زيادة...'
+                        }
+                        className="w-full px-3.5 py-2.5 text-sm bg-[#FAFAF8] border border-[#DEDCD3] rounded-xl focus:outline-none focus:border-[#15803D]"
+                      />
+                    </div>
+                    <div className="sm:col-span-4">
+                      <label className="block text-xs font-semibold text-[#52584D] mb-1">
+                        السعر ({settings.currency}) *
+                      </label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100000}
+                        step="any"
+                        value={customPrice}
+                        onChange={(e) => setCustomPrice(e.target.value)}
+                        placeholder="0"
+                        className="w-full px-3.5 py-2.5 text-sm font-mono-num bg-[#FAFAF8] border border-[#DEDCD3] rounded-xl focus:outline-none focus:border-[#15803D]"
+                      />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-semibold text-[#52584D] mb-1">
+                        الكمية
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={200}
+                        value={customQty}
+                        onChange={(e) => setCustomQty(e.target.value)}
+                        className="w-full px-3 py-2.5 text-sm font-mono-num bg-[#FAFAF8] border border-[#DEDCD3] rounded-xl focus:outline-none focus:border-[#15803D]"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Custom Add-ons section attached to the Special Order */}
+                  {customMode === 'special_order' && (
+                    <div className="p-3.5 rounded-xl bg-[#F7F6F1] border border-[#E7E4DA] space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-[#171916] inline-flex items-center gap-1.5">
+                          <Tag className="w-3.5 h-3.5 text-[#15803D]" />
+                          <span>إضافات على الأوردر الخاص (اختياري — اكتب النوع والسعر)</span>
+                        </span>
+                        {draftCustomAddons.length > 0 && (
+                          <span className="text-[11px] text-[#676D62] font-mono-num">
+                            {draftCustomAddons.length} إضافات
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <input
+                          type="text"
+                          maxLength={80}
+                          value={draftAddonName}
+                          onChange={(e) => setDraftAddonName(e.target.value)}
+                          placeholder="نوع الإضافة (مثال: آيس كريم، مكسرات، نوتيلا...)"
+                          className="sm:col-span-6 px-3 py-2 text-xs bg-white border border-[#DEDCD3] rounded-lg focus:outline-none focus:border-[#15803D]"
+                        />
+                        <input
+                          type="number"
+                          min={0}
+                          max={100000}
+                          step="any"
+                          value={draftAddonPrice}
+                          onChange={(e) => setDraftAddonPrice(e.target.value)}
+                          placeholder={`سعر الإضافة (${settings.currency})`}
+                          className="sm:col-span-3 px-3 py-2 text-xs font-mono-num bg-white border border-[#DEDCD3] rounded-lg focus:outline-none focus:border-[#15803D]"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddDraftAddon}
+                          className="sm:col-span-3 py-2 px-3 rounded-lg bg-[#171916] text-white text-xs font-bold hover:bg-[#14532D] inline-flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>أضف الإضافة</span>
+                        </button>
+                      </div>
+
+                      {draftCustomAddons.length > 0 && (
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {draftCustomAddons.map((addon, idx) => (
+                            <span
+                              key={`${addon.name}_${idx}`}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-[#DEDCD3] text-xs font-semibold text-[#171916]"
+                            >
+                              <span>+ {addon.name}</span>
+                              <span className="font-mono-num text-[#14532D]">
+                                ({formatCurrency(addon.price, settings.currency)})
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDraftCustomAddons((prev) => prev.filter((_, i) => i !== idx))
+                                }
+                                className="text-[#8B9186] hover:text-red-700 cursor-pointer"
+                                aria-label="حذف الإضافة"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                    <div className="text-xs text-[#52584D]">
+                      إجمالي البند:{' '}
+                      <span className="font-mono-num text-sm font-extrabold text-[#14532D]">
+                        {formatCurrency(draftPreviewTotal, settings.currency)}
+                      </span>
+                    </div>
+                    <button
+                      type="submit"
+                      className="px-5 py-2.5 rounded-xl bg-[#15803D] text-white text-sm font-bold hover:bg-[#166534] inline-flex items-center justify-center gap-2 cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>
+                        {customMode === 'special_order'
+                          ? 'إضافة الأوردر الخاص للفاتورة'
+                          : 'إضافة الإضافة الحرة للفاتورة'}
+                      </span>
+                    </button>
+                  </div>
+                </form>
+              </div>
+            )}
+
+            {presentCategories.length > 1 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                <button
+                  type="button"
+                  onClick={() => setCategoryFilter('all')}
+                  className={`px-3 py-2 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer ${
+                    categoryFilter === 'all'
+                      ? 'bg-[#15803D] text-white'
+                      : 'bg-white border border-[#E5E3DC] text-[#52584D] hover:text-[#171916]'
+                  }`}
+                >
+                  الكل
+                </button>
+                {presentCategories.map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setCategoryFilter(cat)}
                     className={`px-3 py-2 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer ${
-                      categoryFilter === 'all'
+                      categoryFilter === cat
                         ? 'bg-[#15803D] text-white'
                         : 'bg-white border border-[#E5E3DC] text-[#52584D] hover:text-[#171916]'
                     }`}
                   >
-                    الكل
+                    {CATEGORY_LABELS[cat]}
                   </button>
-                  {presentCategories.map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => setCategoryFilter(cat)}
-                      className={`px-3 py-2 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer ${
-                        categoryFilter === cat
-                          ? 'bg-[#15803D] text-white'
-                          : 'bg-white border border-[#E5E3DC] text-[#52584D] hover:text-[#171916]'
-                      }`}
-                    >
-                      {CATEGORY_LABELS[cat]}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+                ))}
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {filteredMenu.map((item) => {
-                const inCart = cart.find((c) => c.item.id === item.id);
+                const qtyInCart = cart
+                  .filter((c) => !c.isCustom && c.itemId === item.id)
+                  .reduce((s, c) => s + c.quantity, 0);
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => addToCart(item)}
                     className={`text-right bg-white rounded-xl overflow-hidden border smooth-settle flex flex-col cursor-pointer hover:-translate-y-0.5 ${
-                      inCart
+                      qtyInCart > 0
                         ? 'border-[#15803D] ring-1 ring-[#15803D]/20'
                         : 'border-[#E5E3DC] hover:border-[#C2CCBC]'
                     }`}
@@ -430,9 +898,9 @@ export function PosView({
                         fallbackLabel={item.name}
                         className="w-full h-full object-cover"
                       />
-                      {inCart && (
+                      {qtyInCart > 0 && (
                         <span className="absolute top-2.5 left-2.5 min-w-7 h-7 px-2 rounded-lg bg-[#15803D] text-white font-mono-num text-xs font-bold flex items-center justify-center">
-                          ×{inCart.quantity}
+                          ×{qtyInCart}
                         </span>
                       )}
                     </div>
@@ -470,94 +938,218 @@ export function PosView({
                   {totalItemCount} قطعة · {cart.length} أصناف
                 </p>
               </div>
-              {cart.length > 0 && (
+              <div className="flex items-center gap-3">
                 <button
                   type="button"
-                  onClick={clearCart}
-                  className="text-xs font-semibold text-red-700 hover:text-red-900 cursor-pointer"
+                  onClick={() => {
+                    setCustomMode('special_order');
+                    setCustomPanelOpen(true);
+                  }}
+                  className="text-xs font-bold text-[#15803D] hover:underline cursor-pointer"
                 >
-                  تفريغ السلة
+                  + أوردر خاص
                 </button>
-              )}
+                {cart.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearCart}
+                    className="text-xs font-semibold text-red-700 hover:text-red-900 cursor-pointer"
+                  >
+                    تفريغ السلة
+                  </button>
+                )}
+              </div>
             </div>
 
-            {/* Cart Items With Crisp Product Images Next to Each Item */}
-            <div className="py-4 max-h-[320px] overflow-y-auto divide-y divide-[#F2F1EC]">
+            {/* Cart Items With Inline Free Add-ons & Custom Price Control */}
+            <div className="py-4 max-h-[380px] overflow-y-auto divide-y divide-[#F2F1EC]">
               {cart.length === 0 ? (
                 <div className="py-10 text-center">
                   <Receipt className="w-8 h-8 text-[#B5B9AF] mx-auto mb-2" />
                   <p className="text-sm font-semibold text-[#4A5046]">
-                    اختر الأصناف من القائمة لبدء أوردر جديد
+                    اختر الأصناف من القائمة أو أضف أوردر خاص
                   </p>
                   <p className="text-xs text-[#7A8075] mt-1">
-                    اضغط على أي صنف لإضافته فوراً للفاتورة
+                    يمكنك إضافة إضافات حرة بسعر مخصص على أي صنف داخل الفاتورة
                   </p>
                 </div>
               ) : (
-                cart.map((line) => (
-                  <div
-                    key={line.item.id}
-                    className="py-3 flex items-center justify-between gap-3"
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div className="w-12 h-12 rounded-xl overflow-hidden bg-[#F3F2EC] border border-[#E7E5DE] shrink-0">
-                        <SafeImage
-                          src={resolveItemImage(
-                            line.item.id,
-                            line.item.name,
-                            line.item.category,
-                            line.item.imageUrl
-                          )}
-                          alt={line.item.name}
-                          className="w-full h-full object-cover"
-                        />
-                      </div>
-                      <div className="min-w-0">
-                        <p className="text-sm font-bold text-[#171916] truncate">
-                          {line.item.name}
-                        </p>
-                        <p className="text-xs text-[#676D62] font-mono-num">
-                          {formatCurrency(line.item.price, settings.currency)} × {line.quantity}
-                        </p>
-                      </div>
-                    </div>
+                cart.map((line) => {
+                  const isAddonEditorOpen = activeAddonLineKey === line.lineKey;
+                  const lineUnitTotal = getLineUnitTotal(line);
+                  return (
+                    <div key={line.lineKey} className="py-3 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-11 h-11 rounded-xl overflow-hidden bg-[#F3F2EC] border border-[#E7E5DE] shrink-0 flex items-center justify-center">
+                            {line.isCustom ? (
+                              <Sparkles className="w-5 h-5 text-[#15803D]" />
+                            ) : (
+                              <SafeImage
+                                src={resolveItemImage(
+                                  line.itemId,
+                                  line.name,
+                                  line.category,
+                                  line.imageUrl
+                                )}
+                                alt={line.name}
+                                className="w-full h-full object-cover"
+                              />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <p className="text-sm font-bold text-[#171916] truncate">
+                                {line.name}
+                              </p>
+                              {line.isCustom && (
+                                <span className="px-1.5 py-0.5 rounded bg-[#FEF9E7] border border-[#E8CF8A] text-[10px] font-bold text-[#7A4D00] shrink-0">
+                                  خاص
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 mt-0.5">
+                              {line.isCustom ? (
+                                <label className="inline-flex items-center gap-1 text-[11px] text-[#52584D]">
+                                  <span>السعر:</span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={100000}
+                                    step="any"
+                                    value={line.unitPrice}
+                                    onChange={(e) =>
+                                      handleUpdateCustomLinePrice(line.lineKey, e.target.value)
+                                    }
+                                    className="w-16 px-1.5 py-0.5 text-xs font-mono-num font-bold bg-[#FAFAF8] border border-[#DEDCD3] rounded focus:outline-none focus:border-[#15803D]"
+                                  />
+                                  <span>{settings.currency}</span>
+                                </label>
+                              ) : (
+                                <p className="text-xs text-[#676D62] font-mono-num">
+                                  {formatCurrency(lineUnitTotal, settings.currency)} × {line.quantity}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+                        </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
-                      <div className="flex items-center border border-[#DEDCD3] rounded-lg overflow-hidden">
-                        <button
-                          type="button"
-                          onClick={() => updateQty(line.item.id, 1)}
-                          aria-label="زيادة الكمية"
-                          className="w-7 h-7 flex items-center justify-center hover:bg-[#F3F2EC] cursor-pointer"
-                        >
-                          <Plus className="w-3.5 h-3.5" />
-                        </button>
-                        <span className="w-7 text-center text-xs font-mono-num font-bold">
-                          {line.quantity}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => updateQty(line.item.id, -1)}
-                          aria-label="إنقاص الكمية"
-                          className="w-7 h-7 flex items-center justify-center hover:bg-[#F3F2EC] cursor-pointer"
-                        >
-                          <Minus className="w-3.5 h-3.5" />
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex items-center border border-[#DEDCD3] rounded-lg overflow-hidden">
+                            <button
+                              type="button"
+                              onClick={() => updateQty(line.lineKey, 1)}
+                              aria-label="زيادة الكمية"
+                              className="w-7 h-7 flex items-center justify-center hover:bg-[#F3F2EC] cursor-pointer"
+                            >
+                              <Plus className="w-3.5 h-3.5" />
+                            </button>
+                            <span className="w-7 text-center text-xs font-mono-num font-bold">
+                              {line.quantity}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => updateQty(line.lineKey, -1)}
+                              aria-label="إنقاص الكمية"
+                              className="w-7 h-7 flex items-center justify-center hover:bg-[#F3F2EC] cursor-pointer"
+                            >
+                              <Minus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <span className="font-mono-num text-sm font-bold text-[#14532D] min-w-[62px] text-left">
+                            {formatCurrency(getLineTotal(line), settings.currency)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => updateQty(line.lineKey, -line.quantity)}
+                            aria-label="حذف الصنف"
+                            className="text-[#8B9186] hover:text-red-700 cursor-pointer p-1"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
                       </div>
-                      <span className="font-mono-num text-sm font-bold text-[#14532D] min-w-[66px] text-left">
-                        {formatCurrency(line.item.price * line.quantity, settings.currency)}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => updateQty(line.item.id, -line.quantity)}
-                        aria-label="حذف الصنف"
-                        className="text-[#8B9186] hover:text-red-700 cursor-pointer p-1"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
+
+                      {/* Attached Custom Add-ons & Toggle Button */}
+                      <div className="pr-12 space-y-1.5">
+                        {line.addons.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5">
+                            {line.addons.map((addon, idx) => (
+                              <span
+                                key={`${line.lineKey}_addon_${idx}`}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F3F6F0] border border-[#DCE5D5] text-[11px] font-semibold text-[#14532D]"
+                              >
+                                <span>+ {addon.name}</span>
+                                <span className="font-mono-num">
+                                  ({formatCurrency(addon.price, settings.currency)})
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveAddonFromLine(line.lineKey, idx)}
+                                  className="text-[#676D62] hover:text-red-700 cursor-pointer"
+                                  aria-label="إزالة الإضافة"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isAddonEditorOpen) {
+                              setActiveAddonLineKey(null);
+                            } else {
+                              setActiveAddonLineKey(line.lineKey);
+                              setInlineAddonName('');
+                              setInlineAddonPrice('');
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-[#15803D] hover:underline cursor-pointer"
+                        >
+                          <Plus className="w-3 h-3" />
+                          <span>
+                            {isAddonEditorOpen
+                              ? 'إغلاق الإضافات'
+                              : 'إضافة مخصصة على هذا الصنف (نوع وسعر حر)'}
+                          </span>
+                        </button>
+
+                        {isAddonEditorOpen && (
+                          <div className="p-2.5 rounded-xl bg-[#F7F6F1] border border-[#E5E3DC] flex flex-col sm:flex-row gap-2">
+                            <input
+                              type="text"
+                              maxLength={80}
+                              value={inlineAddonName}
+                              onChange={(e) => setInlineAddonName(e.target.value)}
+                              placeholder="نوع الإضافة (مثال: مكسرات، نوتيلا...)"
+                              className="flex-1 px-2.5 py-1.5 text-xs bg-white border border-[#DEDCD3] rounded-lg focus:outline-none focus:border-[#15803D]"
+                            />
+                            <input
+                              type="number"
+                              min={0}
+                              max={100000}
+                              step="any"
+                              value={inlineAddonPrice}
+                              onChange={(e) => setInlineAddonPrice(e.target.value)}
+                              placeholder="السعر"
+                              className="sm:w-20 px-2.5 py-1.5 text-xs font-mono-num bg-white border border-[#DEDCD3] rounded-lg focus:outline-none focus:border-[#15803D]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleAttachInlineAddon(line.lineKey)}
+                              className="px-3 py-1.5 rounded-lg bg-[#15803D] text-white text-xs font-bold hover:bg-[#166534] cursor-pointer whitespace-nowrap"
+                            >
+                              إضافة
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
 
@@ -683,49 +1275,76 @@ export function PosView({
           </div>
         </div>
       ) : (
-        /* Today's Orders List With Product Photos Alongside Every Order */
+        /* Open Drawer / Today / All Orders List */
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-1.5">
-              {(['all', 'completed', 'preparing', 'cancelled'] as const).map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => setStatusFilter(st)}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
-                    statusFilter === st
-                      ? 'bg-[#171916] text-white'
-                      : 'bg-white border border-[#E5E3DC] text-[#52584D] hover:text-[#171916]'
-                  }`}
-                >
-                  {st === 'all' ? 'الكل' : ORDER_STATUS_LABELS[st]}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1 p-1 bg-[#EFECE4] rounded-xl">
+                {(
+                  [
+                    ['open_drawer', `الدرج المفتوح (${openDrawerOrders.length})`],
+                    ['today', `اليوم (${todayOrders.length})`],
+                    ['all', `الكل (${orders.length})`],
+                  ] as const
+                ).map(([scopeKey, label]) => (
+                  <button
+                    key={scopeKey}
+                    type="button"
+                    onClick={() => setOrdersScope(scopeKey)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                      ordersScope === scopeKey
+                        ? 'bg-white text-[#14532D]'
+                        : 'text-[#52584D] hover:text-[#171916]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {(['all', 'completed', 'preparing', 'cancelled'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setStatusFilter(st)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer ${
+                      statusFilter === st
+                        ? 'bg-[#171916] text-white'
+                        : 'bg-white border border-[#E5E3DC] text-[#52584D] hover:text-[#171916]'
+                    }`}
+                  >
+                    {st === 'all' ? 'الكل' : ORDER_STATUS_LABELS[st]}
+                  </button>
+                ))}
+              </div>
             </div>
             <p className="text-xs text-[#676D62] tabular-nums">
-              عرض {filteredTodayOrders.length} من أصل {todayOrders.length} أوردر اليوم
+              عرض {filteredOrdersList.length} من أصل {scopedOrdersList.length} أوردر
             </p>
           </div>
 
-          {filteredTodayOrders.length === 0 ? (
+          {filteredOrdersList.length === 0 ? (
             <div className="bg-white border border-[#E5E3DC] rounded-2xl py-16 text-center">
               <p className="font-display font-bold text-[#171916] mb-1">
-                لا توجد أوردرات مسجلة اليوم بعد
+                {ordersScope === 'open_drawer'
+                  ? 'لا توجد أوردرات في الدرج المفتوح حالياً'
+                  : 'لا توجد أوردرات مطابقة'}
               </p>
               <p className="text-xs text-[#676D62] mb-5">
-                ابدأ بتسجيل أول أوردر من شاشة الكاشير ليظهر هنا فوراً.
+                ابدأ بتسجيل أوردر من شاشة الكاشير ليظهر هنا فوراً ويفضل محفوظاً حتى تقفّل الدرج.
               </p>
               <button
                 type="button"
                 onClick={() => setSubView('new_order')}
                 className="px-4 py-2 rounded-lg bg-[#15803D] text-white text-xs font-bold hover:bg-[#166534] cursor-pointer"
               >
-                تسجيل أول أوردر
+                تسجيل أوردر جديد
               </button>
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {filteredTodayOrders.map((order) => (
+              {filteredOrdersList.map((order) => (
                 <div
                   key={order.id}
                   className="bg-white border border-[#E5E3DC] rounded-2xl p-5 flex flex-col justify-between gap-4"
@@ -733,7 +1352,7 @@ export function PosView({
                   <div>
                     <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#F0EFE9]">
                       <div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-mono-num text-sm font-bold text-[#171916]">
                             {order.orderNumber}
                           </span>
@@ -748,7 +1367,9 @@ export function PosView({
                         </div>
                         <div className="flex items-center gap-2 text-xs text-[#7A8075] mt-1">
                           <Clock className="w-3.5 h-3.5" />
-                          <span>{formatOrderTime(order.createdAt, order.createdAtIso)}</span>
+                          <span>
+                            {order.dateKey} · {formatOrderTime(order.createdAt, order.createdAtIso)}
+                          </span>
                           {order.customerName && (
                             <>
                               <span>·</span>
@@ -776,38 +1397,67 @@ export function PosView({
                       </div>
                     </div>
 
-                    {/* Itemized Order Rows With Each Product Image Clearly Displayed */}
+                    {/* Itemized Order Rows With Add-ons */}
                     <div className="mt-3 space-y-2.5">
                       {order.items.map((item, idx) => (
-                        <div
-                          key={`${order.id}_${idx}`}
-                          className="flex items-center justify-between gap-3"
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <div className="w-10 h-10 rounded-lg overflow-hidden bg-[#F3F2EC] border border-[#E7E5DE] shrink-0">
-                              <SafeImage
-                                src={resolveItemImage(
-                                  item.itemId,
-                                  item.name,
-                                  item.category,
-                                  itemImageLookup.get(item.itemId)
+                        <div key={`${order.id}_${idx}`} className="space-y-1">
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div className="w-10 h-10 rounded-lg overflow-hidden bg-[#F3F2EC] border border-[#E7E5DE] shrink-0 flex items-center justify-center">
+                                {item.isCustom ? (
+                                  <Sparkles className="w-4 h-4 text-[#15803D]" />
+                                ) : (
+                                  <SafeImage
+                                    src={resolveItemImage(
+                                      item.itemId,
+                                      item.name,
+                                      item.category,
+                                      itemImageLookup.get(item.itemId)
+                                    )}
+                                    alt={item.name}
+                                    className="w-full h-full object-cover"
+                                  />
                                 )}
-                                alt={item.name}
-                                className="w-full h-full object-cover"
-                              />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5">
+                                  <p className="text-sm font-semibold text-[#171916] truncate">
+                                    {item.name}
+                                  </p>
+                                  {item.isCustom && (
+                                    <span className="px-1.5 py-0.5 rounded bg-[#FEF9E7] border border-[#E8CF8A] text-[10px] font-bold text-[#7A4D00] shrink-0">
+                                      خاص
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-xs text-[#676D62] font-mono-num">
+                                  الكمية: {item.quantity} ×{' '}
+                                  {formatCurrency(
+                                    item.unitPrice + getAddonsPerUnit(item.addons),
+                                    settings.currency
+                                  )}
+                                </p>
+                              </div>
                             </div>
-                            <div className="min-w-0">
-                              <p className="text-sm font-semibold text-[#171916] truncate">
-                                {item.name}
-                              </p>
-                              <p className="text-xs text-[#676D62] font-mono-num">
-                                الكمية: {item.quantity} × {formatCurrency(item.unitPrice, settings.currency)}
-                              </p>
-                            </div>
+                            <span className="font-mono-num text-xs font-bold text-[#171916] shrink-0">
+                              {formatCurrency(item.lineTotal, settings.currency)}
+                            </span>
                           </div>
-                          <span className="font-mono-num text-xs font-bold text-[#171916] shrink-0">
-                            {formatCurrency(item.lineTotal, settings.currency)}
-                          </span>
+                          {item.addons && item.addons.length > 0 && (
+                            <div className="pr-12 flex flex-wrap gap-1.5">
+                              {item.addons.map((addon, aIdx) => (
+                                <span
+                                  key={`${order.id}_${idx}_a_${aIdx}`}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#F5F4EE] text-[11px] text-[#4A5046]"
+                                >
+                                  <span>+ {addon.name}</span>
+                                  <span className="font-mono-num font-semibold text-[#14532D]">
+                                    ({formatCurrency(addon.price, settings.currency)})
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -866,7 +1516,7 @@ export function PosView({
           onClick={() => setReceiptOrder(null)}
         >
           <div
-            className="bg-white rounded-2xl border border-[#E5E3DC] max-w-md w-full p-6"
+            className="bg-white rounded-2xl border border-[#E5E3DC] max-w-md w-full max-h-[90vh] overflow-y-auto p-6"
             onClick={(e) => e.stopPropagation()}
           >
             {renderReceiptContent(receiptOrder, true)}
@@ -936,29 +1586,48 @@ export function PosView({
 
         <div className="py-4 space-y-2.5 border-b border-dashed border-[#D6D3C9]">
           {order.items.map((item, i) => (
-            <div key={i} className="flex items-center justify-between gap-2 text-sm">
-              <div className="flex items-center gap-2 min-w-0">
-                {includeThumbnails && (
-                  <div className="w-8 h-8 rounded-md overflow-hidden bg-[#F3F2EC] shrink-0 no-print">
-                    <SafeImage
-                      src={resolveItemImage(
-                        item.itemId,
-                        item.name,
-                        item.category,
-                        itemImageLookup.get(item.itemId)
+            <div key={i} className="space-y-1 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  {includeThumbnails && (
+                    <div className="w-8 h-8 rounded-md overflow-hidden bg-[#F3F2EC] shrink-0 no-print flex items-center justify-center">
+                      {item.isCustom ? (
+                        <Sparkles className="w-4 h-4 text-[#15803D]" />
+                      ) : (
+                        <SafeImage
+                          src={resolveItemImage(
+                            item.itemId,
+                            item.name,
+                            item.category,
+                            itemImageLookup.get(item.itemId)
+                          )}
+                          alt={item.name}
+                          className="w-full h-full object-cover"
+                        />
                       )}
-                      alt={item.name}
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                )}
-                <span className="truncate font-medium text-[#171916]">
-                  {item.name} × {item.quantity}
+                    </div>
+                  )}
+                  <span className="truncate font-medium text-[#171916]">
+                    {item.name}
+                    {item.isCustom ? ' (خاص)' : ''} × {item.quantity}
+                  </span>
+                </div>
+                <span className="font-mono-num font-bold text-[#171916] shrink-0">
+                  {formatCurrency(item.lineTotal, settings.currency)}
                 </span>
               </div>
-              <span className="font-mono-num font-bold text-[#171916] shrink-0">
-                {formatCurrency(item.lineTotal, settings.currency)}
-              </span>
+              {item.addons && item.addons.length > 0 && (
+                <div className="pr-3 space-y-0.5 text-xs text-[#52584D]">
+                  {item.addons.map((addon, aIdx) => (
+                    <div key={aIdx} className="flex items-center justify-between gap-2">
+                      <span>+ {addon.name}</span>
+                      <span className="font-mono-num">
+                        +{formatCurrency(addon.price, settings.currency)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           ))}
         </div>

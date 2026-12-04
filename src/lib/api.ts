@@ -120,6 +120,7 @@ export interface AdminBootstrapResponse {
   dailyClosings: DailyClosing[];
   monthlyClosings: MonthlyClosing[];
   storeSettings: StoreSettings;
+  drawerOpenedAtIso?: string;
   managedByEnv: boolean;
   storageMode?: 'cloud_kv' | 'local_file' | 'tmp_ephemeral';
 }
@@ -188,6 +189,28 @@ export function deleteExpense(token: string, expenseId: string): Promise<{ ok: b
     method: 'DELETE',
     token,
   });
+}
+
+export interface CloseDrawerInput {
+  dateKey: string;
+  openingCash: number;
+  actualCash: number | null;
+  shiftLabel: string;
+  notes: string;
+}
+
+export function closeDrawerManually(
+  token: string,
+  input: CloseDrawerInput
+): Promise<{ dailyClosing: DailyClosing; drawerOpenedAtIso: string }> {
+  return apiRequest<{ dailyClosing: DailyClosing; drawerOpenedAtIso: string }>(
+    '/api/admin/daily-closings/close-drawer',
+    {
+      method: 'POST',
+      token,
+      body: input,
+    }
+  );
 }
 
 export type SaveDailyClosingInput = Omit<

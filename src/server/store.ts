@@ -39,6 +39,7 @@ export interface PersistedDatabase {
   adminCredential: AdminCredentialRecord | null;
   sessionSecret: string;
   revokedTokens: RevokedTokenRecord[];
+  drawerOpenedAtIso: string;
 }
 
 function createInitialDatabase(): PersistedDatabase {
@@ -61,6 +62,7 @@ function createInitialDatabase(): PersistedDatabase {
     adminCredential: null,
     sessionSecret: crypto.randomBytes(32).toString('hex'),
     revokedTokens: [],
+    drawerOpenedAtIso: new Date().toISOString(),
   };
 }
 
@@ -200,6 +202,10 @@ function normalizeDb(raw: Partial<PersistedDatabase> | null | undefined): Persis
           )
           .slice(-200)
       : [],
+    drawerOpenedAtIso:
+      typeof raw.drawerOpenedAtIso === 'string' && !Number.isNaN(Date.parse(raw.drawerOpenedAtIso))
+        ? raw.drawerOpenedAtIso
+        : base.drawerOpenedAtIso,
   };
 }
 

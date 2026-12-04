@@ -49,6 +49,11 @@ export interface MenuItem {
   updatedAt?: TimestampLike | null;
 }
 
+export interface OrderItemAddon {
+  name: string;
+  price: number;
+}
+
 export interface OrderItem {
   itemId: string;
   name: string;
@@ -56,6 +61,8 @@ export interface OrderItem {
   unitPrice: number;
   quantity: number;
   lineTotal: number;
+  isCustom?: boolean;
+  addons?: OrderItemAddon[];
 }
 
 export interface Order {
@@ -73,6 +80,7 @@ export interface Order {
   total: number;
   customerName: string;
   notes: string;
+  closingId?: string | null;
   createdBy: string;
   createdAtIso?: string;
   createdAt?: TimestampLike | null;
@@ -88,6 +96,7 @@ export interface Expense {
   amount: number;
   paymentSource: PaymentSource;
   notes: string;
+  closingId?: string | null;
   createdBy: string;
   createdAtIso?: string;
   createdAt?: TimestampLike | null;
@@ -98,6 +107,10 @@ export interface DailyClosing {
   id: string;
   dateKey: string;
   monthKey: string;
+  periodStartIso?: string;
+  periodEndIso?: string;
+  shiftLabel?: string;
+  closingMode?: 'manual_drawer' | 'daily_date';
   ordersCount: number;
   cancelledCount: number;
   grossSales: number;
@@ -117,6 +130,7 @@ export interface DailyClosing {
   status: 'closed';
   closedBy: string;
   closedByEmail: string;
+  createdAtIso?: string;
   createdAt?: TimestampLike | null;
   updatedAt?: TimestampLike | null;
 }

@@ -95,9 +95,10 @@ export function AnalyticsView({ orders, menuItems, settings }: AnalyticsViewProp
       const seenInOrder = new Set<string>();
       for (const item of order.items) {
         totalUnits += item.quantity;
-        const existing = productMap.get(item.itemId) || {
-          itemId: item.itemId,
-          name: item.name,
+        const groupKey = item.isCustom ? `custom:${item.name.trim()}` : item.itemId;
+        const existing = productMap.get(groupKey) || {
+          itemId: groupKey,
+          name: item.isCustom ? `${item.name} (خاص)` : item.name,
           category: item.category,
           quantity: 0,
           revenue: 0,
@@ -111,11 +112,11 @@ export function AnalyticsView({ orders, menuItems, settings }: AnalyticsViewProp
         };
         existing.quantity += item.quantity;
         existing.revenue += item.lineTotal;
-        if (!seenInOrder.has(item.itemId)) {
+        if (!seenInOrder.has(groupKey)) {
           existing.ordersAppeared += 1;
-          seenInOrder.add(item.itemId);
+          seenInOrder.add(groupKey);
         }
-        productMap.set(item.itemId, existing);
+        productMap.set(groupKey, existing);
 
         const cat = categoryMap.get(item.category) || { qty: 0, revenue: 0 };
         cat.qty += item.quantity;

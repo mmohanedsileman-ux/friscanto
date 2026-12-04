@@ -160,7 +160,7 @@ export function MonthlyClosingView({
 
     try {
       await saveMonthlyClosing(authToken, selectedMonth, {
-        daysClosedCount: Math.min(31, summary.daysClosedCount),
+        daysClosedCount: Math.min(200, summary.daysClosedCount),
         ordersCount: summary.ordersCount,
         netSales: Number(summary.netSales.toFixed(2)),
         cashSales: Number(summary.cashSales.toFixed(2)),

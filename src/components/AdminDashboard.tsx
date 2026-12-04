@@ -81,6 +81,7 @@ export function AdminDashboard({
   const [dailyClosings, setDailyClosings] = useState<DailyClosing[]>([]);
   const [monthlyClosings, setMonthlyClosings] = useState<MonthlyClosing[]>([]);
   const [adminSettings, setAdminSettings] = useState<StoreSettings>(settings);
+  const [drawerOpenedAtIso, setDrawerOpenedAtIso] = useState<string | undefined>(undefined);
   const [envManaged, setEnvManaged] = useState(managedByEnv);
   const [storageMode, setStorageMode] = useState<'cloud_kv' | 'local_file' | 'tmp_ephemeral' | null>(null);
   const [loadingError, setLoadingError] = useState<string | null>(null);
@@ -109,6 +110,7 @@ export function AdminDashboard({
       setDailyClosings(data.dailyClosings);
       setMonthlyClosings(data.monthlyClosings);
       setAdminSettings(data.storeSettings);
+      setDrawerOpenedAtIso(data.drawerOpenedAtIso);
       setEnvManaged(data.managedByEnv);
       setStorageMode(data.storageMode ?? null);
       setMenuLoaded(true);
@@ -443,6 +445,7 @@ export function AdminDashboard({
             <PosView
               menuItems={effectiveMenu}
               orders={orders}
+              dailyClosings={dailyClosings}
               settings={adminSettings}
               authToken={authToken}
               onDataChanged={loadAdminData}
@@ -466,6 +469,7 @@ export function AdminDashboard({
               orders={orders}
               expenses={expenses}
               dailyClosings={dailyClosings}
+              drawerOpenedAtIso={drawerOpenedAtIso}
               settings={adminSettings}
               authToken={authToken}
               onDataChanged={loadAdminData}

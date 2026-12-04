@@ -42,6 +42,7 @@ import {
 } from './store.ts';
 import {
   changePasswordSchema,
+  closeDrawerSchema,
   createExpenseSchema,
   createMenuItemSchema,
   createOrderSchema,
@@ -527,13 +528,14 @@ export function createApiApp(): express.Express {
         dailyClosings: db.dailyClosings,
         monthlyClosings: db.monthlyClosings,
         storeSettings: db.storeSettings,
+        drawerOpenedAtIso: db.drawerOpenedAtIso,
         managedByEnv: Boolean(getEnvAdminPassword()),
         storageMode: getStorageMode(),
       });
     })
   );
 
-  // Create Order (Server-authoritative pricing: looks up prices from catalog, never trusts client prices)
+  // Create Order (Server-authoritative totals; catalog prices for standard menu items + validated custom orders & add-ons for authenticated admin)
   app.post(
     '/api/admin/orders',
     requireAdmin,
@@ -553,20 +555,48 @@ export function createApiApp(): express.Express {
 
         const items: OrderItem[] = [];
         for (const reqItem of data.items) {
-          const catalogItem = catalogMap.get(reqItem.itemId);
-          if (!catalogItem) {
-            return { error: 'أحد الأصناف المختارة غير موجود في قائمة المنيو.' as const };
-          }
-          const unitPrice = Number(catalogItem.price.toFixed(2));
           const quantity = reqItem.quantity;
-          items.push({
-            itemId: catalogItem.id,
-            name: catalogItem.name,
-            category: catalogItem.category,
-            unitPrice,
-            quantity,
-            lineTotal: Number((unitPrice * quantity).toFixed(2)),
-          });
+          const sanitizedAddons = (reqItem.addons ?? []).map((a) => ({
+            name: a.name,
+            price: Number(a.price.toFixed(2)),
+          }));
+          const addonsPerUnit = sanitizedAddons.reduce((s, a) => s + a.price, 0);
+
+          if (reqItem.isCustom) {
+            if (!reqItem.name || reqItem.unitPrice === undefined) {
+              return {
+                error: 'يرجى إدخال اسم وسعر صحيح للأوردر الخاص.' as const,
+              };
+            }
+            const unitPrice = Number(reqItem.unitPrice.toFixed(2));
+            const lineTotal = Number(((unitPrice + addonsPerUnit) * quantity).toFixed(2));
+            items.push({
+              itemId: `custom_${crypto.randomBytes(4).toString('hex')}`,
+              name: reqItem.name,
+              category: reqItem.category ?? 'addons',
+              unitPrice,
+              quantity,
+              lineTotal,
+              isCustom: true,
+              ...(sanitizedAddons.length > 0 ? { addons: sanitizedAddons } : {}),
+            });
+          } else {
+            const catalogItem = catalogMap.get(reqItem.itemId);
+            if (!catalogItem) {
+              return { error: 'أحد الأصناف المختارة غير موجود في قائمة المنيو.' as const };
+            }
+            const unitPrice = Number(catalogItem.price.toFixed(2));
+            const lineTotal = Number(((unitPrice + addonsPerUnit) * quantity).toFixed(2));
+            items.push({
+              itemId: catalogItem.id,
+              name: catalogItem.name,
+              category: catalogItem.category,
+              unitPrice,
+              quantity,
+              lineTotal,
+              ...(sanitizedAddons.length > 0 ? { addons: sanitizedAddons } : {}),
+            });
+          }
         }
 
         const subtotal = Number(items.reduce((s, i) => s + i.lineTotal, 0).toFixed(2));
@@ -593,6 +623,7 @@ export function createApiApp(): express.Express {
           total,
           customerName: data.customerName,
           notes: data.notes,
+          closingId: null,
           createdBy: 'admin',
           createdAtIso: new Date().toISOString(),
         };
@@ -674,6 +705,7 @@ export function createApiApp(): express.Express {
           amount: Number(d.amount.toFixed(2)),
           paymentSource: d.paymentSource,
           notes: d.notes,
+          closingId: null,
           createdBy: 'admin',
           createdAtIso: new Date().toISOString(),
         };
@@ -706,7 +738,162 @@ export function createApiApp(): express.Express {
     })
   );
 
-  // Save Daily Closing
+  // Close Open Drawer Manually (Optional — never tied to 24h cycle; server computes authoritative totals & archives closing by date)
+  app.post(
+    '/api/admin/daily-closings/close-drawer',
+    requireAdmin,
+    asyncHandler(async (req: Request, res: Response) => {
+      const parsed = closeDrawerSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: formatZodError(parsed.error) });
+        return;
+      }
+
+      const b = parsed.data;
+      const nowIso = new Date().toISOString();
+
+      const saved = await withDbLock(async () => {
+        const db = await loadDatabase();
+        const legacyClosedDates = new Set(
+          db.dailyClosings
+            .filter((c) => c.closingMode !== 'manual_drawer')
+            .map((c) => c.dateKey)
+        );
+
+        const isOpenRecord = (rec: { closingId?: string | null; dateKey: string }) =>
+          !rec.closingId && !legacyClosedDates.has(rec.dateKey);
+
+        const openOrders = db.orders.filter(isOpenRecord);
+        const openExpenses = db.expenses.filter(isOpenRecord);
+
+        const activeOrders = openOrders.filter((o) => o.status !== 'cancelled');
+        const cancelledOrders = openOrders.filter((o) => o.status === 'cancelled');
+
+        const grossSales = Number(activeOrders.reduce((s, o) => s + o.subtotal, 0).toFixed(2));
+        const totalDiscounts = Number(activeOrders.reduce((s, o) => s + o.discount, 0).toFixed(2));
+        const netSales = Number(activeOrders.reduce((s, o) => s + o.total, 0).toFixed(2));
+
+        const cashSales = Number(
+          activeOrders
+            .filter((o) => o.paymentMethod === 'cash')
+            .reduce((s, o) => s + o.total, 0)
+            .toFixed(2)
+        );
+        const instapaySales = Number(
+          activeOrders
+            .filter((o) => o.paymentMethod === 'instapay')
+            .reduce((s, o) => s + o.total, 0)
+            .toFixed(2)
+        );
+        const cardSales = Number(
+          activeOrders
+            .filter((o) => o.paymentMethod === 'card')
+            .reduce((s, o) => s + o.total, 0)
+            .toFixed(2)
+        );
+
+        const totalExpenses = Number(openExpenses.reduce((s, e) => s + e.amount, 0).toFixed(2));
+        const cashExpenses = Number(
+          openExpenses
+            .filter((e) => e.paymentSource === 'cash_drawer')
+            .reduce((s, e) => s + e.amount, 0)
+            .toFixed(2)
+        );
+
+        const openingCash = Number(b.openingCash.toFixed(2));
+        const expectedCash = Number((openingCash + cashSales - cashExpenses).toFixed(2));
+        const actualCash =
+          b.actualCash !== null && b.actualCash !== undefined
+            ? Number(b.actualCash.toFixed(2))
+            : expectedCash;
+        const cashVariance = Number((actualCash - expectedCash).toFixed(2));
+        const netProfit = Number((netSales - totalExpenses).toFixed(2));
+
+        // Determine earliest timestamp of included records or drawerOpenedAtIso
+        const timestamps: number[] = [];
+        for (const o of openOrders) {
+          if (o.createdAtIso) {
+            const ms = Date.parse(o.createdAtIso);
+            if (!Number.isNaN(ms)) timestamps.push(ms);
+          }
+        }
+        for (const e of openExpenses) {
+          if (e.createdAtIso) {
+            const ms = Date.parse(e.createdAtIso);
+            if (!Number.isNaN(ms)) timestamps.push(ms);
+          }
+        }
+        if (db.drawerOpenedAtIso) {
+          const ms = Date.parse(db.drawerOpenedAtIso);
+          if (!Number.isNaN(ms)) timestamps.push(ms);
+        }
+        const periodStartIso =
+          timestamps.length > 0 ? new Date(Math.min(...timestamps)).toISOString() : nowIso;
+
+        const closingId = `cls_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+        const closing: DailyClosing = {
+          id: closingId,
+          dateKey: b.dateKey,
+          monthKey: b.dateKey.slice(0, 7),
+          periodStartIso,
+          periodEndIso: nowIso,
+          shiftLabel: b.shiftLabel || '',
+          closingMode: 'manual_drawer',
+          ordersCount: activeOrders.length,
+          cancelledCount: cancelledOrders.length,
+          grossSales,
+          totalDiscounts,
+          netSales,
+          cashSales,
+          instapaySales,
+          cardSales,
+          totalExpenses,
+          cashExpenses,
+          openingCash,
+          expectedCash,
+          actualCash,
+          cashVariance,
+          netProfit,
+          notes: b.notes,
+          status: 'closed',
+          closedBy: 'admin',
+          closedByEmail: 'admin',
+          createdAtIso: nowIso,
+        };
+
+        // Stamp closingId on all open orders & expenses included in this manual drawer closing
+        for (const o of db.orders) {
+          if (isOpenRecord(o)) {
+            o.closingId = closingId;
+          }
+        }
+        for (const e of db.expenses) {
+          if (isOpenRecord(e)) {
+            e.closingId = closingId;
+          }
+        }
+
+        db.dailyClosings.unshift(closing);
+        db.drawerOpenedAtIso = nowIso;
+        await saveDatabase(db);
+        return { closing, drawerOpenedAtIso: nowIso };
+      });
+
+      auditLog('drawer_closed', req, {
+        closingId: saved.closing.id,
+        dateKey: saved.closing.dateKey,
+        actualCash: saved.closing.actualCash,
+        netSales: saved.closing.netSales,
+        netProfit: saved.closing.netProfit,
+      });
+      res.status(201).json({
+        dailyClosing: saved.closing,
+        drawerOpenedAtIso: saved.drawerOpenedAtIso,
+      });
+    })
+  );
+
+  // Save Daily Closing (Date-based archive/compatibility)
   app.put(
     '/api/admin/daily-closings/:dateKey',
     requireAdmin,
@@ -726,6 +913,7 @@ export function createApiApp(): express.Express {
         id: dateKey,
         dateKey,
         monthKey: dateKey.slice(0, 7),
+        closingMode: 'daily_date',
         ordersCount: b.ordersCount,
         cancelledCount: b.cancelledCount,
         grossSales: Number(b.grossSales.toFixed(2)),
@@ -745,11 +933,12 @@ export function createApiApp(): express.Express {
         status: 'closed',
         closedBy: 'admin',
         closedByEmail: 'admin',
+        createdAtIso: new Date().toISOString(),
       };
 
       await withDbLock(async () => {
         const db = await loadDatabase();
-        const idx = db.dailyClosings.findIndex((d) => d.dateKey === dateKey);
+        const idx = db.dailyClosings.findIndex((d) => d.id === dateKey);
         if (idx === -1) db.dailyClosings.unshift(closing);
         else db.dailyClosings[idx] = closing;
         await saveDatabase(db);
@@ -1069,6 +1258,7 @@ export function createApiApp(): express.Express {
         db.expenses = [];
         db.dailyClosings = [];
         db.monthlyClosings = [];
+        db.drawerOpenedAtIso = new Date().toISOString();
         await saveDatabase(db);
       });
       auditLog('test_data_reset', req);

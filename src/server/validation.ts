@@ -49,6 +49,13 @@ export const uploadImageSchema = z
   })
   .strict();
 
+export const orderItemAddonSchema = z
+  .object({
+    name: cleanString(80, 1),
+    price: z.number().finite().min(0, 'سعر الإضافة يجب أن يكون 0 أو أكثر.').max(100000),
+  })
+  .strict();
+
 export const createOrderSchema = z
   .object({
     dateKey: z.string().regex(DATE_KEY_RE, 'تاريخ الأوردر غير صالح.'),
@@ -65,6 +72,8 @@ export const createOrderSchema = z
             unitPrice: z.number().finite().min(0).max(100000).optional(),
             quantity: z.number().int().min(1).max(200),
             lineTotal: z.number().finite().min(0).max(20000000).optional(),
+            isCustom: z.boolean().optional().default(false),
+            addons: z.array(orderItemAddonSchema).max(15).optional().default([]),
           })
           .strict()
       )
@@ -94,6 +103,16 @@ export const createExpenseSchema = z
   })
   .strict();
 
+export const closeDrawerSchema = z
+  .object({
+    dateKey: z.string().regex(DATE_KEY_RE, 'تاريخ التقفيل غير صالح.'),
+    openingCash: z.number().finite().min(0).max(10000000).default(0),
+    actualCash: z.number().finite().min(0).max(10000000).nullable().optional(),
+    shiftLabel: cleanString(80).optional().default(''),
+    notes: cleanString(400).optional().default(''),
+  })
+  .strict();
+
 export const dailyClosingSchema = z
   .object({
     ordersCount: z.number().int().min(0).max(100000),
@@ -117,7 +136,7 @@ export const dailyClosingSchema = z
 
 export const monthlyClosingSchema = z
   .object({
-    daysClosedCount: z.number().int().min(0).max(31),
+    daysClosedCount: z.number().int().min(0).max(200),
     ordersCount: z.number().int().min(0).max(1000000),
     netSales: z.number().finite().min(0).max(100000000),
     cashSales: z.number().finite().min(0).max(100000000),
