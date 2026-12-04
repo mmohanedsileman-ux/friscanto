@@ -1,5 +1,10 @@
 import { useEffect, useState } from 'react';
-import type { User } from 'firebase/auth';
+import {
+  EmailAuthProvider,
+  linkWithCredential,
+  updatePassword,
+  type User,
+} from 'firebase/auth';
 import {
   ShoppingBag,
   BookOpenText,
@@ -17,6 +22,7 @@ import {
   AlertTriangle,
   MapPin,
   Database,
+  KeyRound,
 } from 'lucide-react';
 import {
   type AdminTab,
@@ -82,8 +88,12 @@ export function AdminDashboard({
   const [drawerOpeningCash, setDrawerOpeningCash] = useState<number>(0);
   const [loadingError, setLoadingError] = useState<string | null>(null);
 
-  // Account & Reset Modal State
+  // Account, Quick Password & Reset Modal State
   const [securityModalOpen, setSecurityModalOpen] = useState(false);
+  const [newAdminPassword, setNewAdminPassword] = useState('');
+  const [savingPassword, setSavingPassword] = useState(false);
+  const [passwordFeedback, setPasswordFeedback] = useState<string | null>(null);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
   const [resetConfirmText, setResetConfirmText] = useState('');
   const [resettingData, setResettingData] = useState(false);
   const [resetFeedback, setResetFeedback] = useState<string | null>(null);
@@ -133,10 +143,64 @@ export function AdminDashboard({
   };
 
   const openSecurityModal = () => {
+    setPasswordFeedback(null);
+    setPasswordError(null);
+    setNewAdminPassword('');
     setResetFeedback(null);
     setResetError(null);
     setResetConfirmText('');
     setSecurityModalOpen(true);
+  };
+
+  const hasPasswordProvider = adminUser.providerData.some(
+    (p) => p.providerId === 'password'
+  );
+
+  const handleSaveQuickPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordFeedback(null);
+    setPasswordError(null);
+
+    const trimmed = newAdminPassword.trim();
+    if (trimmed.length < 6) {
+      setPasswordError('يجب أن تكون كلمة السر 6 أحرف أو أرقام على الأقل.');
+      return;
+    }
+    if (!adminUser.email) {
+      setPasswordError('لا يوجد بريد إلكتروني مرتبط بالحساب الحالي.');
+      return;
+    }
+
+    setSavingPassword(true);
+    try {
+      if (hasPasswordProvider) {
+        await updatePassword(adminUser, trimmed);
+      } else {
+        const cred = EmailAuthProvider.credential(adminUser.email, trimmed);
+        await linkWithCredential(adminUser, cred);
+      }
+      setNewAdminPassword('');
+      setPasswordFeedback(
+        'تم حفظ كلمة سر الإدارة بنجاح! يمكنك الآن الدخول بكلمة السر مباشرة بدون الحاجة لحساب Google.'
+      );
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/operation-not-allowed') {
+        setPasswordError(
+          'يرجى تفعيل خيار Email/Password أولاً من Firebase Console → Authentication → Sign-in method ثم إعادة الضغط على حفظ.'
+        );
+      } else if (code === 'auth/requires-recent-login') {
+        setPasswordError(
+          'لأمان حسابك، اضغط «خروج» ثم سجّل دخولك مرة أخرى بحساب Google ثم عيّن كلمة السر مباشرة.'
+        );
+      } else if (code === 'auth/weak-password') {
+        setPasswordError('كلمة السر ضعيفة جداً. اختر كلمة سر من 6 أحرف أو أكثر.');
+      } else {
+        setPasswordError('تعذر حفظ كلمة السر. حاول مرة أخرى.');
+      }
+    } finally {
+      setSavingPassword(false);
+    }
   };
 
   const handleResetTestData = async (e: React.FormEvent) => {
@@ -511,6 +575,54 @@ export function AdminDashboard({
                 <Database className="w-4 h-4" />
                 <span>فتح أداة نقل واستيراد البيانات والنسخ الاحتياطي</span>
               </button>
+            </div>
+
+            {/* Section 1.5: Set / Update Quick Admin Password (No Google Popup Required) */}
+            <div className="pt-5 border-t border-[#EFECE4] space-y-3">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-[#15803D]" />
+                <h4 className="font-display text-sm font-bold text-[#171916]">
+                  {hasPasswordProvider
+                    ? 'تغيير كلمة سر الدخول السريع (بدون Google)'
+                    : 'تعيين كلمة سر للدخول السريع (بدون Google)'}
+                </h4>
+              </div>
+              <p className="text-xs text-[#676D62] leading-relaxed">
+                اربط كلمة سر بحسابك الآن لتتمكن من الدخول للوحة الإدارة لاحقاً بكلمة السر فقط
+                من أي جهاز دون الحاجة لتسجيل الدخول بحساب Google.
+              </p>
+
+              {passwordFeedback && (
+                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2 font-semibold">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{passwordFeedback}</span>
+                </div>
+              )}
+              {passwordError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 font-semibold leading-relaxed">
+                  {passwordError}
+                </div>
+              )}
+
+              <form onSubmit={handleSaveQuickPassword} className="flex flex-col sm:flex-row gap-2.5">
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={newAdminPassword}
+                  onChange={(e) => setNewAdminPassword(e.target.value)}
+                  placeholder="اكتب كلمة سر جديدة (6 أحرف فأكثر)"
+                  dir="ltr"
+                  className="flex-1 px-3.5 py-2.5 text-sm bg-[#FAFAF8] border border-[#DEDCD3] rounded-xl focus:outline-none focus:border-[#15803D] text-right"
+                />
+                <button
+                  type="submit"
+                  disabled={savingPassword}
+                  className="px-4 py-2.5 rounded-xl bg-[#15803D] text-white text-xs font-bold hover:bg-[#166534] disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                >
+                  {savingPassword ? 'جاري الحفظ...' : 'حفظ كلمة السر'}
+                </button>
+              </form>
             </div>
 
             {/* Section 2: Reset Test Data */}

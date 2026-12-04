@@ -1,16 +1,19 @@
 import { useEffect, useState } from 'react';
 import {
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
   type User,
 } from 'firebase/auth';
 import {
   ArrowRight,
+  Eye,
+  EyeOff,
+  KeyRound,
   LogOut,
   ShieldAlert,
-  ShieldCheck,
 } from 'lucide-react';
-import { auth, googleProvider } from '../lib/firebase';
+import { auth, BOOTSTRAPPED_ADMIN_EMAIL, googleProvider } from '../lib/firebase';
 import { FRESCANTO_IMAGES } from '../data/defaultMenu';
 import { SafeImage } from './SafeImage';
 
@@ -29,6 +32,8 @@ export function AdminAuthGate({
   initialAuthError = null,
   onBackToMenu,
 }: AdminAuthGateProps) {
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(initialAuthError);
   const [errorCode, setErrorCode] = useState<string | null>(null);
@@ -63,6 +68,41 @@ export function AdminAuthGate({
     }
   };
 
+  const handlePasswordSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!password.trim() || submitting) return;
+    setErrorMsg(null);
+    setErrorCode(null);
+    setShowPopupHelp(false);
+    setSubmitting(true);
+    try {
+      await signInWithEmailAndPassword(auth, BOOTSTRAPPED_ADMIN_EMAIL, password);
+      setPassword('');
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      setErrorCode(code || null);
+      if (code === 'auth/operation-not-allowed') {
+        setErrorMsg(
+          'الدخول بكلمة السر غير مفعّل بعد في Firebase. فعّل Email/Password من Firebase Console ثم عيّن كلمة السر من داخل «الحساب والأمان».'
+        );
+      } else if (
+        code === 'auth/invalid-credential' ||
+        code === 'auth/wrong-password' ||
+        code === 'auth/user-not-found'
+      ) {
+        setErrorMsg(
+          'كلمة السر غير صحيحة، أو لم يتم تعيين كلمة سر للدخول السريع بعد (ادخل بحساب Google مرة واحدة ثم عيّن كلمة السر من زر «الحساب والأمان»).'
+        );
+      } else if (code === 'auth/too-many-requests') {
+        setErrorMsg('تم إيقاف المحاولات مؤقتاً لكثرة المحاولات الخاطئة. انتظر قليلاً وحاول مرة أخرى.');
+      } else {
+        setErrorMsg('تعذر تسجيل الدخول بكلمة السر. حاول مرة أخرى.');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleGoogleSignIn = async () => {
     if (submitting) return;
     setErrorMsg(null);
@@ -85,7 +125,6 @@ export function AdminAuthGate({
     setShowPopupHelp(false);
     setSubmitting(true);
     try {
-      // Call signInWithPopup directly (provider has prompt: 'select_account') to keep the browser click gesture
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       handlePopupError(err, 'تعذر تبديل الحساب. حاول مرة أخرى.');
@@ -146,7 +185,7 @@ export function AdminAuthGate({
                 لوحة إدارة فريستكانتو
               </h1>
               <p className="text-xs text-[#676D62]">
-                تسجيل الدخول بحساب Google المعتمد عبر Firebase
+                نظام الكاشير والحسابات وإدارة المنيو
               </p>
             </div>
           </div>
@@ -203,17 +242,9 @@ export function AdminAuthGate({
             </div>
           ) : (
             <div className="space-y-5">
-              <div className="flex items-start gap-2.5 p-3.5 rounded-xl bg-[#F5F4EE]">
-                <ShieldCheck className="w-4 h-4 text-[#15803D] shrink-0 mt-0.5" />
-                <p className="text-xs text-[#4A5046] leading-relaxed">
-                  لوحة التحكم والكاشير والحسابات مربوطة مباشرة بـ Cloud Firestore مع دعم
-                  المزامنة المحلية والعمل عند انقطاع الإنترنت.
-                </p>
-              </div>
-
               {errorMsg && (
                 <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 space-y-2">
-                  <p className="font-semibold">{errorMsg}</p>
+                  <p className="font-semibold leading-relaxed">{errorMsg}</p>
                   {showPopupHelp && (
                     <ol className="list-decimal list-inside space-y-1 text-[11px] text-red-950/90 leading-relaxed">
                       <li>اضغط على أيقونة القفل بجانب رابط الموقع في الأعلى.</li>
@@ -230,24 +261,78 @@ export function AdminAuthGate({
                 </div>
               )}
 
+              {/* Classic Admin Password Form */}
+              <form onSubmit={handlePasswordSignIn} className="space-y-4">
+                <div>
+                  <label
+                    htmlFor="admin-password-input"
+                    className="block text-xs font-bold text-[#171916] mb-1.5"
+                  >
+                    كلمة سر الإدارة
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="w-4 h-4 text-[#848A7F] absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="admin-password-input"
+                      type={showPassword ? 'text' : 'password'}
+                      autoComplete="current-password"
+                      required
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="أدخل كلمة سر الإدارة"
+                      dir="ltr"
+                      className="w-full pr-10 pl-10 py-3 text-sm bg-[#FAFAF8] border border-[#DEDCD3] rounded-xl focus:outline-none focus:border-[#15803D] text-right"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      aria-label={showPassword ? 'إخفاء كلمة السر' : 'إظهار كلمة السر'}
+                      className="absolute left-3 top-1/2 -translate-y-1/2 text-[#7A8075] hover:text-[#171916] cursor-pointer"
+                    >
+                      {showPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={submitting || !password.trim()}
+                  className="w-full py-3.5 px-4 rounded-xl bg-[#15803D] text-white text-sm font-bold hover:bg-[#166534] disabled:opacity-60 smooth-settle cursor-pointer"
+                >
+                  {submitting ? 'جاري الدخول...' : 'دخول إلى لوحة الإدارة'}
+                </button>
+              </form>
+
+              <div className="relative flex items-center py-1">
+                <div className="flex-1 border-t border-[#EFECE4]" />
+                <span className="px-3 text-[11px] font-semibold text-[#848A7F]">
+                  أو الدخول بحساب Google
+                </span>
+                <div className="flex-1 border-t border-[#EFECE4]" />
+              </div>
+
               <button
                 type="button"
                 disabled={submitting}
                 onClick={handleGoogleSignIn}
-                className="w-full py-3.5 px-4 rounded-xl bg-[#15803D] text-white text-sm font-bold hover:bg-[#166534] disabled:opacity-60 smooth-settle flex items-center justify-center gap-2.5 cursor-pointer"
+                className="w-full py-3 px-4 rounded-xl border border-[#DEDCD3] bg-[#FAFAF8] text-[#171916] text-xs sm:text-sm font-bold hover:bg-[#F2F1EB] disabled:opacity-60 smooth-settle flex items-center justify-center gap-2.5 cursor-pointer"
               >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                <svg className="w-4 h-4 shrink-0 text-[#15803D]" viewBox="0 0 24 24" aria-hidden="true">
                   <path
                     fill="currentColor"
                     d="M21.35 11.1h-9.18v2.92h5.27c-.23 1.48-1.72 4.35-5.27 4.35-3.17 0-5.76-2.62-5.76-5.87s2.59-5.87 5.76-5.87c1.81 0 3.02.77 3.71 1.43l2.53-2.45C16.79 4.1 14.69 3.2 12.17 3.2 7.1 3.2 3 7.3 3 12.5s4.1 9.3 9.17 9.3c5.3 0 8.81-3.72 8.81-8.96 0-.6-.06-1.15-.16-1.74z"
                   />
                 </svg>
-                <span>
-                  {submitting
-                    ? 'جاري تسجيل الدخول...'
-                    : 'تسجيل الدخول بحساب Google للإدارة'}
-                </span>
+                <span>تسجيل الدخول بحساب Google</span>
               </button>
+
+              <p className="text-[11px] text-center text-[#7A8075] leading-relaxed">
+                يبقى الجهاز مسجلاً للدخول تلقائياً حتى تضغط على زر «خروج».
+              </p>
             </div>
           )}
         </div>
