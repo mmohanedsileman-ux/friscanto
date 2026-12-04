@@ -620,14 +620,13 @@ export function PosView({
                   setCustomPanelOpen((v) => !v);
                   setCustomError(null);
                 }}
-                className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-bold whitespace-nowrap smooth-settle cursor-pointer border ${
+                className={`px-4 py-2.5 rounded-xl text-sm font-bold whitespace-nowrap smooth-settle cursor-pointer border ${
                   customPanelOpen
                     ? 'bg-[#171916] text-white border-[#171916]'
-                    : 'bg-[#FEF9E7] text-[#7A4D00] border-[#E8CF8A] hover:bg-[#FDF2CE]'
+                    : 'bg-white text-[#171916] border-[#DEDCD3] hover:bg-[#F4F3EE]'
                 }`}
               >
-                <Sparkles className="w-4 h-4" />
-                <span>أوردر خاص + إضافات</span>
+                أوردر خاص + إضافات
               </button>
             </div>
 
