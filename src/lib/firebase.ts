@@ -13,6 +13,7 @@ import {
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'mmohanedsileman@gmail.com';
+export const ADMIN_REDIRECT_FLAG_KEY = 'firstcanto_admin_redirect_pending';
 export const FIRESTORE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 

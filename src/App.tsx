@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import { getRedirectResult, onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { DEFAULT_MENU_ITEMS, DEFAULT_STORE_SETTINGS } from './data/defaultMenu';
-import { auth, verifyAdminAccess } from './lib/firebase';
+import { ADMIN_REDIRECT_FLAG_KEY, auth, verifyAdminAccess } from './lib/firebase';
 import {
   subscribePublicMenu,
   subscribePublicStoreSettings,
@@ -26,6 +26,13 @@ function getModeFromLocation(): 'customer' | 'admin' {
   if (path.startsWith('/admin') || hash === '#admin') {
     return 'admin';
   }
+  try {
+    if (window.sessionStorage.getItem(ADMIN_REDIRECT_FLAG_KEY) === '1') {
+      return 'admin';
+    }
+  } catch {
+    // Ignore storage access restrictions
+  }
   return 'customer';
 }
 
@@ -45,6 +52,7 @@ function FirstcantoApp() {
 
   // Firebase Auth & Admin verification state
   const [authLoading, setAuthLoading] = useState(true);
+  const [redirectAuthError, setRedirectAuthError] = useState<string | null>(null);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
   const [isBootstrappedAdmin, setIsBootstrappedAdmin] = useState(false);
@@ -58,9 +66,45 @@ function FirstcantoApp() {
 
   const [storeSettings, setStoreSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
 
-  // Listen to Firebase Authentication changes
+  // Listen to Firebase Authentication changes and complete any pending redirect sign-in
   useEffect(() => {
     let active = true;
+
+    void getRedirectResult(auth)
+      .then((result) => {
+        if (!active) return;
+        try {
+          if (window.sessionStorage.getItem(ADMIN_REDIRECT_FLAG_KEY) === '1') {
+            window.sessionStorage.removeItem(ADMIN_REDIRECT_FLAG_KEY);
+            setViewMode('admin');
+            if (window.location.hash.toLowerCase() !== '#admin') {
+              window.history.replaceState(null, '', '/#admin');
+            }
+          }
+        } catch {
+          // Ignore storage access restrictions
+        }
+        if (result?.user) {
+          setRedirectAuthError(null);
+        }
+      })
+      .catch((err) => {
+        if (!active) return;
+        try {
+          window.sessionStorage.removeItem(ADMIN_REDIRECT_FLAG_KEY);
+        } catch {
+          // Ignore storage access restrictions
+        }
+        const code = (err as { code?: string })?.code || '';
+        if (code === 'auth/unauthorized-domain') {
+          setRedirectAuthError(
+            'هذا النطاق غير مضاف في Authorized Domains داخل Firebase Authentication. أضف friscanto.vercel.app من Firebase Console.'
+          );
+        } else if (code && code !== 'auth/no-auth-event') {
+          setRedirectAuthError('تعذر إتمام تسجيل الدخول عبر إعادة التوجيه. حاول مرة أخرى.');
+        }
+      });
+
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       if (!active) return;
       setFirebaseUser(user);
@@ -187,6 +231,7 @@ function FirstcantoApp() {
             currentUser={firebaseUser}
             authLoading={authLoading}
             isAuthorized={isAdmin}
+            initialAuthError={redirectAuthError}
             onBackToMenu={() => navigateTo('customer')}
           />
         </Suspense>
