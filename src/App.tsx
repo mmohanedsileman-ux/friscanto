@@ -1,6 +1,11 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { DEFAULT_MENU_ITEMS, DEFAULT_STORE_SETTINGS } from './data/defaultMenu';
-import { fetchPublicBootstrap, logoutAdmin } from './lib/api';
+import { auth, verifyAdminAccess } from './lib/firebase';
+import {
+  subscribePublicMenu,
+  subscribePublicStoreSettings,
+} from './lib/firestoreService';
 import type { MenuItem, StoreSettings } from './types';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { CustomerMenuView } from './components/CustomerMenuView';
@@ -38,54 +43,85 @@ function AdminLoadingFallback() {
 function FirstcantoApp() {
   const [viewMode, setViewMode] = useState<'customer' | 'admin'>(getModeFromLocation);
 
-  // Admin session token lives strictly in React memory (never persisted to localStorage)
-  const [authToken, setAuthToken] = useState<string | null>(null);
-  const [managedByEnv, setManagedByEnv] = useState(false);
+  // Firebase Auth & Admin verification state
+  const [authLoading, setAuthLoading] = useState(true);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [isBootstrappedAdmin, setIsBootstrappedAdmin] = useState(false);
 
+  // Real-time public storefront state from Firestore
   const [publicMenuItems, setPublicMenuItems] = useState<MenuItem[]>([]);
   const [menuLoading, setMenuLoading] = useState(true);
-  const [loadedFromServer, setLoadedFromServer] = useState(false);
+  const [loadedFromFirestore, setLoadedFromFirestore] = useState(false);
   const [loadError, setLoadError] = useState(false);
-  const loadedFromServerRef = useRef(false);
+  const [retryCounter, setRetryCounter] = useState(0);
 
   const [storeSettings, setStoreSettings] = useState<StoreSettings>(DEFAULT_STORE_SETTINGS);
 
-  const loadPublicData = useCallback(async (silent = false) => {
-    if (!silent) {
-      setMenuLoading(true);
-      setLoadError(false);
-    }
-
-    try {
-      const data = await fetchPublicBootstrap();
-      if (!data || !Array.isArray(data.menuItems)) {
-        throw new Error('Invalid public bootstrap response');
+  // Listen to Firebase Authentication changes
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+      if (!active) return;
+      setFirebaseUser(user);
+      if (!user) {
+        setIsAdmin(false);
+        setIsBootstrappedAdmin(false);
+        setAuthLoading(false);
+        return;
       }
-      setPublicMenuItems(data.menuItems);
-      setStoreSettings({
-        ...DEFAULT_STORE_SETTINGS,
-        ...(data.storeSettings && typeof data.storeSettings === 'object'
-          ? data.storeSettings
-          : {}),
-      });
-      loadedFromServerRef.current = true;
-      setLoadedFromServer(true);
-      setLoadError(false);
-    } catch {
-      if (!silent && !loadedFromServerRef.current) {
-        setLoadError(true);
-      }
-      // On silent refresh, preserve last known good data untouched
-    } finally {
-      if (!silent) {
-        setMenuLoading(false);
-      }
-    }
+      setAuthLoading(true);
+      const access = await verifyAdminAccess(user);
+      if (!active) return;
+      setIsAdmin(access.isAdmin);
+      setIsBootstrappedAdmin(access.isBootstrapped);
+      setAuthLoading(false);
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 
+  // Real-time Firestore listeners for public menu and store settings
   useEffect(() => {
-    void loadPublicData(false);
-  }, [loadPublicData]);
+    setMenuLoading(true);
+    setLoadError(false);
+
+    const unsubMenu = subscribePublicMenu(
+      (items) => {
+        setPublicMenuItems(items);
+        setLoadedFromFirestore(true);
+        setMenuLoading(false);
+        setLoadError(false);
+      },
+      () => {
+        setMenuLoading(false);
+        setLoadError(true);
+      }
+    );
+
+    const unsubSettings = subscribePublicStoreSettings(
+      (nextSettings) => {
+        if (nextSettings) {
+          setStoreSettings({
+            ...DEFAULT_STORE_SETTINGS,
+            ...nextSettings,
+          });
+        } else {
+          setStoreSettings(DEFAULT_STORE_SETTINGS);
+        }
+      },
+      () => {
+        // Keep default store settings on transient error
+      }
+    );
+
+    return () => {
+      unsubMenu();
+      unsubSettings();
+    };
+  }, [retryCounter]);
 
   // Sync viewMode with browser Back/Forward and hash navigation
   useEffect(() => {
@@ -99,23 +135,6 @@ function FirstcantoApp() {
       window.removeEventListener('hashchange', syncFromLocation);
     };
   }, []);
-
-  // Periodic background refresh (every 60s) + refresh when tab becomes visible again
-  useEffect(() => {
-    const refreshIfVisible = () => {
-      if (document.visibilityState === 'visible') {
-        void loadPublicData(true);
-      }
-    };
-
-    const intervalId = window.setInterval(refreshIfVisible, 60_000);
-    document.addEventListener('visibilitychange', refreshIfVisible);
-
-    return () => {
-      window.clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', refreshIfVisible);
-    };
-  }, [loadPublicData]);
 
   // Prevent search engine indexing whenever admin view is active
   useEffect(() => {
@@ -149,28 +168,25 @@ function FirstcantoApp() {
   };
 
   const handleLogout = useCallback(() => {
-    setAuthToken((currentToken) => {
-      if (currentToken) {
-        void logoutAdmin(currentToken).catch(() => {
-          // Ignore network errors — local session is cleared immediately
-        });
-      }
-      return null;
+    void signOut(auth).catch(() => {
+      // Ignore network errors on sign out
     });
   }, []);
 
-  const customerItems: MenuItem[] = loadedFromServer ? publicMenuItems : DEFAULT_MENU_ITEMS;
-  const isFallbackData = (!loadedFromServer && !menuLoading) || loadError;
+  const hasFirestoreMenu = loadedFromFirestore && publicMenuItems.length > 0;
+  const customerItems: MenuItem[] = hasFirestoreMenu
+    ? publicMenuItems
+    : DEFAULT_MENU_ITEMS;
+  const isFallbackData = loadError && !hasFirestoreMenu;
 
   if (viewMode === 'admin') {
-    if (!authToken) {
+    if (authLoading || !firebaseUser || !isAdmin) {
       return (
         <Suspense fallback={<AdminLoadingFallback />}>
           <AdminAuthGate
-            onAuthenticated={(token, isEnv) => {
-              setAuthToken(token);
-              setManagedByEnv(isEnv);
-            }}
+            currentUser={firebaseUser}
+            authLoading={authLoading}
+            isAuthorized={isAdmin}
             onBackToMenu={() => navigateTo('customer')}
           />
         </Suspense>
@@ -180,13 +196,11 @@ function FirstcantoApp() {
     return (
       <Suspense fallback={<AdminLoadingFallback />}>
         <AdminDashboard
-          authToken={authToken}
-          managedByEnv={managedByEnv}
+          adminUser={firebaseUser}
+          isBootstrappedAdmin={isBootstrappedAdmin}
           settings={storeSettings}
-          onTokenChange={setAuthToken}
           onLogout={handleLogout}
           onBackToMenu={() => navigateTo('customer')}
-          onPublicDataChanged={() => loadPublicData(true)}
         />
       </Suspense>
     );
@@ -196,11 +210,11 @@ function FirstcantoApp() {
     <CustomerMenuView
       items={customerItems}
       settings={storeSettings}
-      loading={menuLoading && !loadedFromServer}
+      loading={menuLoading && !loadedFromFirestore}
       isFallbackData={isFallbackData}
-      onRetry={() => void loadPublicData(false)}
+      onRetry={() => setRetryCounter((c) => c + 1)}
       onOpenAdmin={() => navigateTo('admin')}
-      isAdminLoggedIn={Boolean(authToken)}
+      isAdminLoggedIn={Boolean(firebaseUser && isAdmin)}
     />
   );
 }

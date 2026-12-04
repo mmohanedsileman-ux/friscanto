@@ -19,7 +19,8 @@ import {
   type Order,
   type StoreSettings,
 } from '../../types';
-import { saveMonthlyClosing, UnauthorizedError } from '../../lib/api';
+import { saveFirestoreMonthlyClosing } from '../../lib/firestoreService';
+import { toFriendlyArabicError } from '../../lib/firebase';
 
 interface MonthlyClosingViewProps {
   orders: Order[];
@@ -27,9 +28,6 @@ interface MonthlyClosingViewProps {
   dailyClosings: DailyClosing[];
   monthlyClosings: MonthlyClosing[];
   settings: StoreSettings;
-  authToken: string;
-  onDataChanged: () => Promise<void>;
-  onUnauthorized: () => void;
 }
 
 export function MonthlyClosingView({
@@ -38,9 +36,6 @@ export function MonthlyClosingView({
   dailyClosings,
   monthlyClosings,
   settings,
-  authToken,
-  onDataChanged,
-  onUnauthorized,
 }: MonthlyClosingViewProps) {
   const [selectedMonth, setSelectedMonth] = useState(getLocalMonthKey());
   const [fixedExpensesInput, setFixedExpensesInput] = useState('0');
@@ -159,32 +154,31 @@ export function MonthlyClosingView({
     setErrorMsg(null);
 
     try {
-      await saveMonthlyClosing(authToken, selectedMonth, {
-        daysClosedCount: Math.min(200, summary.daysClosedCount),
-        ordersCount: summary.ordersCount,
-        netSales: Number(summary.netSales.toFixed(2)),
-        cashSales: Number(summary.cashSales.toFixed(2)),
-        instapaySales: Number(summary.instapaySales.toFixed(2)),
-        cardSales: Number(summary.cardSales.toFixed(2)),
-        totalExpenses: Number(summary.totalExpenses.toFixed(2)),
-        fixedExpenses: Number(summary.fixedExpenses.toFixed(2)),
-        netProfit: Number(summary.netProfit.toFixed(2)),
-        topProductName: summary.topProductName.slice(0, 120),
-        topProductQty: summary.topProductQty,
-        notes: notes.trim().slice(0, 500),
-      });
+      await saveFirestoreMonthlyClosing(
+        selectedMonth,
+        {
+          daysClosedCount: Math.min(200, summary.daysClosedCount),
+          ordersCount: summary.ordersCount,
+          netSales: Number(summary.netSales.toFixed(2)),
+          cashSales: Number(summary.cashSales.toFixed(2)),
+          instapaySales: Number(summary.instapaySales.toFixed(2)),
+          cardSales: Number(summary.cardSales.toFixed(2)),
+          totalExpenses: Number(summary.totalExpenses.toFixed(2)),
+          fixedExpenses: Number(summary.fixedExpenses.toFixed(2)),
+          netProfit: Number(summary.netProfit.toFixed(2)),
+          topProductName: summary.topProductName.slice(0, 120),
+          topProductQty: summary.topProductQty,
+          notes: notes.trim().slice(0, 500),
+        },
+        Boolean(existingClosing)
+      );
       setSavedMsg(
         existingClosing
           ? `تم تحديث تقفيل شهر ${formatArabicMonth(selectedMonth)} بنجاح.`
           : `تم تقفيل واعتماد حساب شهر ${formatArabicMonth(selectedMonth)} بنجاح.`
       );
-      await onDataChanged();
     } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        onUnauthorized();
-        return;
-      }
-      setErrorMsg(error instanceof Error ? error.message : 'تعذر حفظ تقفيل الشهر.');
+      setErrorMsg(toFriendlyArabicError(error, 'تعذر حفظ تقفيل الشهر.'));
     } finally {
       setSaving(false);
     }

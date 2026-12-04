@@ -27,24 +27,21 @@ import {
   STUDIO_IMAGE_OPTIONS,
 } from '../../data/defaultMenu';
 import {
-  createMenuItem,
-  deleteMenuItem,
-  seedDefaultMenu,
-  UnauthorizedError,
-  updateMenuItem,
-  uploadMenuImage,
-} from '../../lib/api';
+  createFirestoreMenuItem,
+  deleteFirestoreMenuItem,
+  seedDefaultMenuToFirestore,
+  updateFirestoreMenuItem,
+  uploadMenuImageToFirestore,
+} from '../../lib/firestoreService';
+import { toFriendlyArabicError } from '../../lib/firebase';
 import { compressImageFile } from '../../lib/imageUpload';
 import { SafeImage } from '../SafeImage';
 
 interface MenuManagerViewProps {
   menuItems: MenuItem[];
+  serverMenuIds: string[];
   isUsingFallbackMenu: boolean;
   settings: StoreSettings;
-  authToken: string;
-  onDataChanged: () => Promise<void>;
-  onPublicDataChanged: () => Promise<void>;
-  onUnauthorized: () => void;
 }
 
 interface ItemFormState {
@@ -81,12 +78,9 @@ function formatKb(bytes: number): string {
 
 export function MenuManagerView({
   menuItems,
+  serverMenuIds,
   isUsingFallbackMenu,
   settings,
-  authToken,
-  onDataChanged,
-  onPublicDataChanged,
-  onUnauthorized,
 }: MenuManagerViewProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const [form, setForm] = useState<ItemFormState>(EMPTY_FORM);
@@ -124,17 +118,12 @@ export function MenuManagerView({
     setStatusMessage(null);
     setErrorMsg(null);
     try {
-      await seedDefaultMenu(authToken);
+      await seedDefaultMenuToFirestore(new Set(serverMenuIds));
       setStatusMessage(
-        'تم حفظ أصناف فريستكانتو الستة بنجاح! يمكنك الآن تعديل أي سعر أو إضافة أصناف جديدة.'
+        'تم حفظ أصناف فريستكانتو الستة في Cloud Firestore بنجاح! يمكنك الآن تعديل أي سعر أو إضافة أصناف جديدة.'
       );
-      await Promise.all([onDataChanged(), onPublicDataChanged()]);
     } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        onUnauthorized();
-        return;
-      }
-      setErrorMsg(error instanceof Error ? error.message : 'تعذر تحميل القائمة الافتراضية.');
+      setErrorMsg(toFriendlyArabicError(error, 'تعذر تحميل القائمة الافتراضية.'));
     } finally {
       setSeeding(false);
     }
@@ -244,7 +233,7 @@ export function MenuManagerView({
     try {
       let finalImageUrl = form.imageUrl.trim();
       if (pendingImageDataUrl) {
-        const uploaded = await uploadMenuImage(authToken, pendingImageDataUrl);
+        const uploaded = await uploadMenuImageToFirestore(pendingImageDataUrl);
         finalImageUrl = uploaded.imageUrl;
       }
       if (!finalImageUrl) {
@@ -265,10 +254,10 @@ export function MenuManagerView({
       };
 
       if (form.id && !isUsingFallbackMenu) {
-        await updateMenuItem(authToken, form.id, payload);
+        await updateFirestoreMenuItem(form.id, payload);
         setStatusMessage(`تم تحديث الصنف "${payload.name}" بنجاح.`);
       } else {
-        await createMenuItem(authToken, payload);
+        await createFirestoreMenuItem(payload);
         setStatusMessage(`تمت إضافة الصنف "${payload.name}" بنجاح.`);
       }
 
@@ -276,13 +265,11 @@ export function MenuManagerView({
       setPendingImageDataUrl(null);
       setPendingImageSize(null);
       resetImageInputs();
-      await Promise.all([onDataChanged(), onPublicDataChanged()]);
     } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        onUnauthorized();
-        return;
-      }
-      const message = error instanceof Error ? error.message : 'تعذر حفظ الصنف. يرجى المحاولة مرة أخرى.';
+      const message = toFriendlyArabicError(
+        error,
+        'تعذر حفظ الصنف. يرجى المحاولة مرة أخرى.'
+      );
       setFormError(message);
       setErrorMsg(message);
     } finally {
@@ -297,14 +284,9 @@ export function MenuManagerView({
     }
     setErrorMsg(null);
     try {
-      await updateMenuItem(authToken, item.id, { isAvailable: !item.isAvailable });
-      await Promise.all([onDataChanged(), onPublicDataChanged()]);
+      await updateFirestoreMenuItem(item.id, { isAvailable: !item.isAvailable });
     } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        onUnauthorized();
-        return;
-      }
-      setErrorMsg(error instanceof Error ? error.message : 'تعذر تحديث حالة الصنف.');
+      setErrorMsg(toFriendlyArabicError(error, 'تعذر تحديث حالة الصنف.'));
     }
   };
 
@@ -312,15 +294,10 @@ export function MenuManagerView({
     if (isUsingFallbackMenu) return;
     setErrorMsg(null);
     try {
-      await deleteMenuItem(authToken, item.id);
+      await deleteFirestoreMenuItem(item.id);
       setStatusMessage(`تم حذف "${item.name}" من المنيو.`);
-      await Promise.all([onDataChanged(), onPublicDataChanged()]);
     } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        onUnauthorized();
-        return;
-      }
-      setErrorMsg(error instanceof Error ? error.message : 'تعذر حذف الصنف.');
+      setErrorMsg(toFriendlyArabicError(error, 'تعذر حذف الصنف.'));
     }
   };
 

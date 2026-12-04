@@ -1,5 +1,10 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Citrus } from 'lucide-react';
+import {
+  extractFirestoreImageId,
+  isFirestoreImageRef,
+  resolveFirestoreImage,
+} from '../lib/firestoreService';
 
 interface SafeImageProps {
   src: string;
@@ -31,10 +36,42 @@ export function SafeImage({
   fallbackLabel,
   eager = false,
 }: SafeImageProps) {
-  const [failedSrc, setFailedSrc] = useState<string | null>(null);
-  const failed = failedSrc === src;
+  const trimmed = (src || '').trim();
+  const isFsRef = isFirestoreImageRef(trimmed);
 
-  if (!isSafeImageSrc(src) || failed) {
+  const [resolvedMap, setResolvedMap] = useState<Record<string, string | null>>({});
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isFsRef) return;
+    if (Object.prototype.hasOwnProperty.call(resolvedMap, trimmed)) return;
+
+    let active = true;
+    const imageId = extractFirestoreImageId(trimmed);
+    void resolveFirestoreImage(imageId).then((dataUrl) => {
+      if (!active) return;
+      setResolvedMap((prev) => ({ ...prev, [trimmed]: dataUrl }));
+    });
+    return () => {
+      active = false;
+    };
+  }, [isFsRef, trimmed, resolvedMap]);
+
+  const effectiveSrc = isFsRef ? resolvedMap[trimmed] ?? '' : trimmed;
+  const isLoadingFs = isFsRef && !Object.prototype.hasOwnProperty.call(resolvedMap, trimmed);
+  const failed = failedSrc === effectiveSrc;
+
+  if (isLoadingFs) {
+    return (
+      <div
+        className={`flex items-center justify-center bg-[#F3F2EE] animate-pulse ${className}`}
+        role="img"
+        aria-label={alt}
+      />
+    );
+  }
+
+  if (!isSafeImageSrc(effectiveSrc) || failed) {
     return (
       <div
         className={`flex flex-col items-center justify-center bg-gradient-to-br from-[#F3F2EE] to-[#E6E8E1] text-[#4A5546] p-4 text-center ${className}`}
@@ -51,10 +88,10 @@ export function SafeImage({
 
   return (
     <img
-      src={src}
+      src={effectiveSrc}
       alt={alt}
       referrerPolicy="no-referrer"
-      onError={() => setFailedSrc(src)}
+      onError={() => setFailedSrc(effectiveSrc)}
       className={className}
       loading={eager ? 'eager' : 'lazy'}
       decoding="async"

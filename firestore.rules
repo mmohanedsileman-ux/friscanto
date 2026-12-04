@@ -62,7 +62,7 @@ service cloud.firestore {
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && (!('nameEn' in data) || (data.nameEn is string && data.nameEn.size() <= 100))
         && data.category is string && data.category in ['fruit_salad', 'fresh_juices', 'smoothies', 'cut_cups', 'family_boxes', 'addons']
-        && data.description is string && data.description.size() <= 300
+        && data.description is string && data.description.size() <= 500
         && data.price is number && data.price >= 0 && data.price <= 100000
         && data.size is string && data.size.size() <= 40
         && data.imageUrl is string && data.imageUrl.size() <= 500
@@ -74,16 +74,43 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidMenuImage(data) {
+      return data.keys().hasAll(['dataUrl', 'mimeType', 'isPublic', 'createdBy', 'createdAt'])
+        && data.keys().hasOnly(['dataUrl', 'mimeType', 'isPublic', 'createdBy', 'createdAt'])
+        && data.dataUrl is string
+        && data.dataUrl.size() >= 20
+        && data.dataUrl.size() <= 700000
+        && data.dataUrl.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        && data.mimeType is string && data.mimeType in ['image/jpeg', 'image/png', 'image/webp']
+        && data.isPublic is bool
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidOrderAddon(addon) {
+      return addon is map
+        && addon.keys().hasAll(['name', 'price'])
+        && addon.keys().hasOnly(['name', 'price'])
+        && addon.name is string && addon.name.size() >= 1 && addon.name.size() <= 80
+        && addon.price is number && addon.price >= 0 && addon.price <= 100000;
+    }
+
     function isValidOrderItem(item) {
       return item is map
         && item.keys().hasAll(['itemId', 'name', 'category', 'unitPrice', 'quantity', 'lineTotal'])
-        && item.keys().hasOnly(['itemId', 'name', 'category', 'unitPrice', 'quantity', 'lineTotal'])
+        && item.keys().hasOnly(['itemId', 'name', 'category', 'unitPrice', 'quantity', 'lineTotal', 'isCustom', 'addons'])
         && isValidId(item.itemId)
         && item.name is string && item.name.size() >= 1 && item.name.size() <= 100
         && item.category is string && item.category in ['fruit_salad', 'fresh_juices', 'smoothies', 'cut_cups', 'family_boxes', 'addons']
         && item.unitPrice is number && item.unitPrice >= 0 && item.unitPrice <= 100000
         && item.quantity is number && item.quantity >= 1 && item.quantity <= 200
-        && item.lineTotal is number && item.lineTotal >= 0 && item.lineTotal <= 1000000;
+        && item.lineTotal is number && item.lineTotal >= 0 && item.lineTotal <= 1000000
+        && (!('isCustom' in item) || item.isCustom is bool)
+        && (!('addons' in item) || (
+          item.addons is list
+          && item.addons.size() <= 15
+          && (item.addons.size() == 0 || isValidOrderAddon(item.addons[0]))
+        ));
     }
 
     function isValidOrder(data) {
@@ -95,7 +122,8 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'orderNumber', 'dateKey', 'monthKey', 'orderType', 'paymentMethod',
           'status', 'items', 'itemCount', 'subtotal', 'discount', 'total',
-          'customerName', 'notes', 'createdBy', 'createdAt', 'updatedAt'
+          'customerName', 'notes', 'closingId', 'createdAtIso',
+          'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.orderNumber is string && data.orderNumber.size() >= 1 && data.orderNumber.size() <= 32 && data.orderNumber.matches('^[A-Z0-9\\-]+$')
         && isValidDateKey(data.dateKey)
@@ -111,6 +139,8 @@ service cloud.firestore {
         && data.total is number && data.total >= 0 && data.total <= 1000000
         && data.customerName is string && data.customerName.size() <= 100
         && data.notes is string && data.notes.size() <= 300
+        && (!('closingId' in data) || data.closingId == null || isValidId(data.closingId))
+        && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 40))
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -123,7 +153,8 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'dateKey', 'monthKey', 'title', 'category', 'amount',
-          'paymentSource', 'notes', 'createdBy', 'createdAt', 'updatedAt'
+          'paymentSource', 'notes', 'closingId', 'createdAtIso',
+          'createdBy', 'createdAt', 'updatedAt'
         ])
         && isValidDateKey(data.dateKey)
         && isValidMonthKey(data.monthKey)
@@ -132,6 +163,8 @@ service cloud.firestore {
         && data.amount is number && data.amount > 0 && data.amount <= 1000000
         && data.paymentSource is string && data.paymentSource in ['cash_drawer', 'bank_transfer']
         && data.notes is string && data.notes.size() <= 300
+        && (!('closingId' in data) || data.closingId == null || isValidId(data.closingId))
+        && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 40))
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -146,14 +179,19 @@ service cloud.firestore {
           'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'dateKey', 'monthKey', 'ordersCount', 'cancelledCount', 'grossSales',
-          'totalDiscounts', 'netSales', 'cashSales', 'instapaySales', 'cardSales',
-          'totalExpenses', 'cashExpenses', 'openingCash', 'expectedCash', 'actualCash',
-          'cashVariance', 'netProfit', 'notes', 'status', 'closedBy', 'closedByEmail',
-          'createdAt', 'updatedAt'
+          'dateKey', 'monthKey', 'periodStartIso', 'periodEndIso', 'shiftLabel', 'closingMode',
+          'ordersCount', 'cancelledCount', 'grossSales', 'totalDiscounts', 'netSales',
+          'cashSales', 'instapaySales', 'cardSales', 'totalExpenses', 'cashExpenses',
+          'openingCash', 'expectedCash', 'actualCash', 'cashVariance', 'netProfit',
+          'notes', 'status', 'closedBy', 'closedByEmail', 'createdAtIso', 'createdAt', 'updatedAt'
         ])
         && isValidDateKey(data.dateKey)
         && isValidMonthKey(data.monthKey)
+        && (!('periodStartIso' in data) || (data.periodStartIso is string && data.periodStartIso.size() <= 40))
+        && (!('periodEndIso' in data) || (data.periodEndIso is string && data.periodEndIso.size() <= 40))
+        && (!('shiftLabel' in data) || (data.shiftLabel is string && data.shiftLabel.size() <= 80))
+        && (!('closingMode' in data) || (data.closingMode is string && data.closingMode in ['manual_drawer', 'daily_date']))
+        && (!('createdAtIso' in data) || (data.createdAtIso is string && data.createdAtIso.size() <= 40))
         && data.ordersCount is number && data.ordersCount >= 0 && data.ordersCount <= 100000
         && data.cancelledCount is number && data.cancelledCount >= 0 && data.cancelledCount <= 100000
         && data.grossSales is number && data.grossSales >= 0 && data.grossSales <= 10000000
@@ -191,7 +229,7 @@ service cloud.firestore {
           'closedByEmail', 'createdAt', 'updatedAt'
         ])
         && isValidMonthKey(data.monthKey)
-        && data.daysClosedCount is number && data.daysClosedCount >= 0 && data.daysClosedCount <= 31
+        && data.daysClosedCount is number && data.daysClosedCount >= 0 && data.daysClosedCount <= 200
         && data.ordersCount is number && data.ordersCount >= 0 && data.ordersCount <= 1000000
         && data.netSales is number && data.netSales >= 0 && data.netSales <= 100000000
         && data.cashSales is number && data.cashSales >= 0 && data.cashSales <= 100000000
@@ -216,16 +254,26 @@ service cloud.firestore {
           'currency', 'isPublic', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'storeName', 'tagline', 'phone', 'address', 'workingHours',
+          'storeName', 'tagline', 'phone', 'whatsapp', 'address', 'workingHours',
           'currency', 'isPublic', 'updatedAt'
         ])
         && data.storeName is string && data.storeName.size() >= 1 && data.storeName.size() <= 80
         && data.tagline is string && data.tagline.size() <= 160
         && data.phone is string && data.phone.size() <= 32
+        && (!('whatsapp' in data) || (data.whatsapp is string && data.whatsapp.size() <= 32))
         && data.address is string && data.address.size() <= 200
         && data.workingHours is string && data.workingHours.size() <= 100
         && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 12
         && data.isPublic is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCashDrawer(data) {
+      return data.keys().hasAll(['drawerOpeningCash', 'drawerOpenedAtIso', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['drawerOpeningCash', 'drawerOpenedAtIso', 'updatedBy', 'updatedAt'])
+        && data.drawerOpeningCash is number && data.drawerOpeningCash >= 0 && data.drawerOpeningCash <= 10000000
+        && data.drawerOpenedAtIso is string && data.drawerOpenedAtIso.size() <= 40
+        && isValidId(data.updatedBy)
         && data.updatedAt is timestamp;
     }
 
@@ -243,8 +291,10 @@ service cloud.firestore {
 
     // Public Customer Menu (available items public; all items & writes admin-only)
     match /menuItems/{itemId} {
-      allow get: if isValidId(itemId) && (existing().isAvailable == true || isAdmin());
-      allow list: if existing().isAvailable == true || isBootstrappedAdmin();
+      allow get: if isValidId(itemId) && ((resource != null && existing().isAvailable == true) || isAdmin());
+      allow list: if existing().isAvailable == true
+        || isBootstrappedAdmin()
+        || (isVerified() && existing().createdBy == request.auth.uid);
       allow create: if isSignedIn()
         && isValidId(itemId)
         && isValidMenuItem(incoming())
@@ -266,7 +316,21 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(itemId) && isAdmin();
     }
 
-    // POS Orders (Admin-only)
+    // Uploaded Menu Item Images (public read by ID, admin create/delete)
+    match /menuImages/{imageId} {
+      allow get: if isValidId(imageId) && (resource == null || existing().isPublic == true || isAdmin());
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidId(imageId)
+        && isValidMenuImage(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(imageId) && isAdmin();
+    }
+
+    // POS Orders (Admin-only, action-based updates with atomic closingId guard)
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) && isAdmin();
       allow list: if isBootstrappedAdmin() || (isVerified() && existing().createdBy == request.auth.uid);
@@ -284,15 +348,25 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().orderNumber == existing().orderNumber
         && incoming().updatedAt == request.time
-        && (existing().status != 'cancelled' || isBootstrappedAdmin())
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'paymentMethod', 'notes', 'updatedAt'
-        ])
+        && (
+          // Action 1: Update status, payment method, or notes
+          ((existing().status != 'cancelled' || isBootstrappedAdmin())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'paymentMethod', 'notes', 'updatedAt'
+            ]))
+          ||
+          // Action 2: Atomically attach closingId when manually closing the cash drawer
+          ((!('closingId' in existing()) || existing().closingId == null)
+            && incoming().closingId is string
+            && isValidId(incoming().closingId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['closingId', 'updatedAt'])
+            && existsAfter(/databases/$(database)/documents/dailyClosings/$(incoming().closingId)))
+        )
         && isAdmin();
       allow delete: if isSignedIn() && isValidId(orderId) && isBootstrappedAdmin();
     }
 
-    // Daily & Monthly Expenses (Admin-only)
+    // Daily & Open-Drawer Expenses (Admin-only, action-based updates with atomic closingId guard)
     match /expenses/{expenseId} {
       allow get: if isSignedIn() && isValidId(expenseId) && isAdmin();
       allow list: if isBootstrappedAdmin() || (isVerified() && existing().createdBy == request.auth.uid);
@@ -309,27 +383,36 @@ service cloud.firestore {
         && incoming().createdBy == existing().createdBy
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'title', 'category', 'amount', 'paymentSource', 'notes', 'updatedAt'
-        ])
+        && (
+          // Action 1: Edit expense details
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'category', 'amount', 'paymentSource', 'notes', 'updatedAt'
+          ])
+          ||
+          // Action 2: Atomically attach closingId when manually closing the cash drawer
+          ((!('closingId' in existing()) || existing().closingId == null)
+            && incoming().closingId is string
+            && isValidId(incoming().closingId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['closingId', 'updatedAt'])
+            && existsAfter(/databases/$(database)/documents/dailyClosings/$(incoming().closingId)))
+        )
         && isAdmin();
       allow delete: if isSignedIn() && isValidId(expenseId) && isAdmin();
     }
 
-    // Daily Closings / Z-Reports (Admin-only)
-    match /dailyClosings/{dateKey} {
-      allow get: if isSignedIn() && isValidDateKey(dateKey) && isAdmin();
+    // Optional Manual Drawer Closings & Daily Z-Reports (Admin-only)
+    match /dailyClosings/{closingId} {
+      allow get: if isSignedIn() && isValidId(closingId) && isAdmin();
       allow list: if isBootstrappedAdmin() || (isVerified() && existing().closedBy == request.auth.uid);
       allow create: if isSignedIn()
-        && isValidDateKey(dateKey)
+        && isValidId(closingId)
         && isValidDailyClosing(incoming())
-        && incoming().dateKey == dateKey
         && incoming().closedBy == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && isAdmin();
       allow update: if isSignedIn()
-        && isValidDateKey(dateKey)
+        && isValidId(closingId)
         && isValidDailyClosing(incoming())
         && incoming().dateKey == existing().dateKey
         && incoming().closedBy == existing().closedBy
@@ -339,10 +422,10 @@ service cloud.firestore {
           'ordersCount', 'cancelledCount', 'grossSales', 'totalDiscounts',
           'netSales', 'cashSales', 'instapaySales', 'cardSales',
           'totalExpenses', 'cashExpenses', 'openingCash', 'expectedCash',
-          'actualCash', 'cashVariance', 'netProfit', 'notes', 'updatedAt'
+          'actualCash', 'cashVariance', 'netProfit', 'shiftLabel', 'notes', 'updatedAt'
         ])
         && isAdmin();
-      allow delete: if isSignedIn() && isValidDateKey(dateKey) && isBootstrappedAdmin();
+      allow delete: if isSignedIn() && isValidId(closingId) && isBootstrappedAdmin();
     }
 
     // Monthly Closings (Admin-only)
@@ -375,7 +458,11 @@ service cloud.firestore {
 
     // Store Settings (Public read for 'main', Admin write)
     match /storeSettings/{settingId} {
-      allow get: if isValidId(settingId) && (existing().isPublic == true || isAdmin());
+      allow get: if isValidId(settingId) && (
+        (settingId == 'main' && resource == null)
+        || (resource != null && existing().isPublic == true)
+        || isAdmin()
+      );
       allow list: if false;
       allow create: if isSignedIn()
         && isValidId(settingId)
@@ -387,8 +474,30 @@ service cloud.firestore {
         && isValidStoreSettings(incoming())
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'storeName', 'tagline', 'phone', 'address', 'workingHours',
+          'storeName', 'tagline', 'phone', 'whatsapp', 'address', 'workingHours',
           'currency', 'isPublic', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    // Persistent Open Cash Drawer State (Admin-only)
+    match /cashDrawer/{drawerId} {
+      allow get: if isSignedIn() && drawerId == 'current' && isAdmin();
+      allow list: if false;
+      allow create: if isSignedIn()
+        && drawerId == 'current'
+        && isValidCashDrawer(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && isAdmin();
+      allow update: if isSignedIn()
+        && drawerId == 'current'
+        && isValidCashDrawer(incoming())
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'drawerOpeningCash', 'drawerOpenedAtIso', 'updatedBy', 'updatedAt'
         ])
         && isAdmin();
       allow delete: if false;

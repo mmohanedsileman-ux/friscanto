@@ -25,15 +25,16 @@ import {
   type PaymentSource,
   type StoreSettings,
 } from '../../types';
-import { createExpense, deleteExpense, UnauthorizedError } from '../../lib/api';
+import {
+  createFirestoreExpense,
+  deleteFirestoreExpense,
+} from '../../lib/firestoreService';
+import { toFriendlyArabicError } from '../../lib/firebase';
 
 interface AccountingViewProps {
   orders: Order[];
   expenses: Expense[];
   settings: StoreSettings;
-  authToken: string;
-  onDataChanged: () => Promise<void>;
-  onUnauthorized: () => void;
 }
 
 type RangePreset = 'today' | 'month' | 'last30' | 'all' | 'custom';
@@ -58,9 +59,6 @@ export function AccountingView({
   orders,
   expenses,
   settings,
-  authToken,
-  onDataChanged,
-  onUnauthorized,
 }: AccountingViewProps) {
   const todayKey = getLocalDateKey();
   const currentMonthKey = getLocalMonthKey();
@@ -265,7 +263,7 @@ export function AccountingView({
     const monthKey = dateKey.slice(0, 7);
 
     try {
-      await createExpense(authToken, {
+      await createFirestoreExpense({
         dateKey,
         monthKey,
         title: expTitle.trim().slice(0, 120),
@@ -278,13 +276,8 @@ export function AccountingView({
       setExpAmount('');
       setExpNotes('');
       setAddModalOpen(false);
-      await onDataChanged();
     } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        onUnauthorized();
-        return;
-      }
-      setErrorMsg(error instanceof Error ? error.message : 'تعذر حفظ القيد المالي.');
+      setErrorMsg(toFriendlyArabicError(error, 'تعذر حفظ القيد المالي.'));
     } finally {
       setSavingExp(false);
     }
@@ -293,14 +286,9 @@ export function AccountingView({
   const handleDeleteExpense = async (expenseId: string) => {
     setErrorMsg(null);
     try {
-      await deleteExpense(authToken, expenseId);
-      await onDataChanged();
+      await deleteFirestoreExpense(expenseId);
     } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        onUnauthorized();
-        return;
-      }
-      setErrorMsg(error instanceof Error ? error.message : 'تعذر حذف المصروف.');
+      setErrorMsg(toFriendlyArabicError(error, 'تعذر حذف المصروف.'));
     }
   };
 

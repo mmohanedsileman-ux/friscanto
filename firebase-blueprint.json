@@ -23,7 +23,7 @@
         },
         "description": {
           "type": "string",
-          "maxLength": 300,
+          "maxLength": 500,
           "description": "Short ingredients or serving description"
         },
         "price": {
@@ -38,7 +38,7 @@
         "imageUrl": {
           "type": "string",
           "maxLength": 500,
-          "description": "Relative asset path or image URL"
+          "description": "Relative asset path, HTTPS URL, or fsimg:<id> reference"
         },
         "isAvailable": {
           "type": "boolean",
@@ -81,9 +81,39 @@
         "updatedAt"
       ]
     },
+    "MenuImage": {
+      "title": "MenuImage",
+      "description": "Compressed WebP/JPEG product image uploaded by admin, stored separately from menuItems to keep menu queries lightweight.",
+      "type": "object",
+      "properties": {
+        "dataUrl": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 700000,
+          "pattern": "^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$"
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": ["image/jpeg", "image/png", "image/webp"]
+        },
+        "isPublic": {
+          "type": "boolean"
+        },
+        "createdBy": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["dataUrl", "mimeType", "isPublic", "createdBy", "createdAt"]
+    },
     "Order": {
       "title": "Order",
-      "description": "A point-of-sale customer order logged by Frescanto management.",
+      "description": "A point-of-sale customer order logged by Frescanto management, supporting special orders and custom add-ons.",
       "type": "object",
       "properties": {
         "orderNumber": {
@@ -116,7 +146,7 @@
         },
         "items": {
           "type": "array",
-          "description": "Bounded list of ordered line items (max 30)"
+          "description": "Bounded list of ordered line items (max 30), each supporting optional isCustom and addons (max 15)"
         },
         "itemCount": {
           "type": "number"
@@ -137,6 +167,17 @@
         "notes": {
           "type": "string",
           "maxLength": 300
+        },
+        "closingId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Optional ID of the DailyClosing shift this order was settled in"
+        },
+        "createdAtIso": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Original ISO timestamp preserved across offline creation and data migration"
         },
         "createdBy": {
           "type": "string",
@@ -173,7 +214,7 @@
     },
     "Expense": {
       "title": "Expense",
-      "description": "An operational expense logged against a business day and month.",
+      "description": "An operational expense logged against a business day, month, and open cash drawer.",
       "type": "object",
       "properties": {
         "dateKey": {
@@ -204,6 +245,15 @@
           "type": "string",
           "maxLength": 300
         },
+        "closingId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
         "createdBy": {
           "type": "string",
           "maxLength": 128,
@@ -233,7 +283,7 @@
     },
     "DailyClosing": {
       "title": "DailyClosing",
-      "description": "End-of-day financial closing record (Z-Report) for a business date.",
+      "description": "Optional manual drawer closing or end-of-day financial Z-Report saved by date.",
       "type": "object",
       "properties": {
         "dateKey": {
@@ -244,6 +294,10 @@
           "type": "string",
           "pattern": "^[0-9]{4}-[0-9]{2}$"
         },
+        "periodStartIso": { "type": "string", "maxLength": 40 },
+        "periodEndIso": { "type": "string", "maxLength": 40 },
+        "shiftLabel": { "type": "string", "maxLength": 80 },
+        "closingMode": { "type": "string", "enum": ["manual_drawer", "daily_date"] },
         "ordersCount": { "type": "number" },
         "cancelledCount": { "type": "number" },
         "grossSales": { "type": "number" },
@@ -263,6 +317,7 @@
         "status": { "type": "string", "enum": ["closed"] },
         "closedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "closedByEmail": { "type": "string", "maxLength": 160 },
+        "createdAtIso": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -339,12 +394,13 @@
     },
     "StoreSettings": {
       "title": "StoreSettings",
-      "description": "Public storefront info (hours, contact, location) editable only by admin.",
+      "description": "Public storefront info (hours, contact, WhatsApp, location) editable only by admin.",
       "type": "object",
       "properties": {
         "storeName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "tagline": { "type": "string", "maxLength": 160 },
         "phone": { "type": "string", "maxLength": 32 },
+        "whatsapp": { "type": "string", "maxLength": 32 },
         "address": { "type": "string", "maxLength": 200 },
         "workingHours": { "type": "string", "maxLength": 100 },
         "currency": { "type": "string", "maxLength": 12 },
@@ -361,6 +417,18 @@
         "isPublic",
         "updatedAt"
       ]
+    },
+    "CashDrawerState": {
+      "title": "CashDrawerState",
+      "description": "Persistent open cash drawer state (opening cash float and open timestamp) synchronized across tabs and devices.",
+      "type": "object",
+      "properties": {
+        "drawerOpeningCash": { "type": "number" },
+        "drawerOpenedAtIso": { "type": "string", "maxLength": 40 },
+        "updatedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["drawerOpeningCash", "drawerOpenedAtIso", "updatedBy", "updatedAt"]
     },
     "AdminMember": {
       "title": "AdminMember",
@@ -381,17 +449,21 @@
       "schema": { "$ref": "#/entities/MenuItem" },
       "description": "Publicly readable available menu items; admin-only writes and full management reads."
     },
+    "/menuImages/{imageId}": {
+      "schema": { "$ref": "#/entities/MenuImage" },
+      "description": "Uploaded menu item images referenced by fsimg:<imageId>; publicly readable by ID, admin-only writes."
+    },
     "/orders/{orderId}": {
       "schema": { "$ref": "#/entities/Order" },
       "description": "POS orders created and managed exclusively by verified Frescanto admins."
     },
     "/expenses/{expenseId}": {
       "schema": { "$ref": "#/entities/Expense" },
-      "description": "Daily and monthly business expenses managed exclusively by admins."
+      "description": "Daily and open-drawer business expenses managed exclusively by admins."
     },
-    "/dailyClosings/{dateKey}": {
+    "/dailyClosings/{closingId}": {
       "schema": { "$ref": "#/entities/DailyClosing" },
-      "description": "End-of-day financial closings keyed by YYYY-MM-DD."
+      "description": "Optional manual drawer closings and daily Z-Reports saved by date."
     },
     "/monthlyClosings/{monthKey}": {
       "schema": { "$ref": "#/entities/MonthlyClosing" },
@@ -400,6 +472,10 @@
     "/storeSettings/{settingId}": {
       "schema": { "$ref": "#/entities/StoreSettings" },
       "description": "Public store details (main document) editable exclusively by admins."
+    },
+    "/cashDrawer/{drawerId}": {
+      "schema": { "$ref": "#/entities/CashDrawerState" },
+      "description": "Persistent open cash drawer float and start timestamp (current document), admin-only."
     },
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminMember" },

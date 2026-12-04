@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   ShoppingBag,
   BookOpenText,
@@ -10,11 +11,12 @@ import {
   LogOut,
   Menu,
   X,
-  KeyRound,
+  ShieldCheck,
   RotateCcw,
   CheckCircle2,
   AlertTriangle,
   MapPin,
+  Database,
 } from 'lucide-react';
 import {
   type AdminTab,
@@ -26,12 +28,11 @@ import {
   type StoreSettings,
 } from '../types';
 import { DEFAULT_MENU_ITEMS, FRESCANTO_IMAGES } from '../data/defaultMenu';
+import { toFriendlyArabicError } from '../lib/firebase';
 import {
-  changeAdminPassword,
-  fetchAdminBootstrap,
-  resetTestData,
-  UnauthorizedError,
-} from '../lib/api';
+  resetFirestoreTestData,
+  subscribeAdminCollections,
+} from '../lib/firestoreService';
 import { SafeImage } from './SafeImage';
 import { PosView } from './admin/PosView';
 import { AccountingView } from './admin/AccountingView';
@@ -43,13 +44,11 @@ import { StoreSettingsView } from './admin/StoreSettingsView';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AdminDashboardProps {
-  authToken: string;
-  managedByEnv: boolean;
+  adminUser: User;
+  isBootstrappedAdmin: boolean;
   settings: StoreSettings;
-  onTokenChange: (nextToken: string) => void;
   onLogout: () => void;
   onBackToMenu: () => void;
-  onPublicDataChanged: () => Promise<void>;
 }
 
 const NAV_ITEMS: { id: AdminTab; label: string; icon: typeof ShoppingBag }[] = [
@@ -59,17 +58,15 @@ const NAV_ITEMS: { id: AdminTab; label: string; icon: typeof ShoppingBag }[] = [
   { id: 'monthly', label: 'تقفيل الحساب الشهري', icon: CalendarRange },
   { id: 'analytics', label: 'الأصناف الأكثر طلباً', icon: TrendingUp },
   { id: 'menu', label: 'إدارة المنيو والأسعار', icon: UtensilsCrossed },
-  { id: 'settings', label: 'بيانات المحل والتواصل', icon: MapPin },
+  { id: 'settings', label: 'بيانات المحل والترحيل', icon: MapPin },
 ];
 
 export function AdminDashboard({
-  authToken,
-  managedByEnv,
+  adminUser,
+  isBootstrappedAdmin,
   settings,
-  onTokenChange,
   onLogout,
   onBackToMenu,
-  onPublicDataChanged,
 }: AdminDashboardProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('pos');
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -83,53 +80,45 @@ export function AdminDashboard({
   const [adminSettings, setAdminSettings] = useState<StoreSettings>(settings);
   const [drawerOpenedAtIso, setDrawerOpenedAtIso] = useState<string | undefined>(undefined);
   const [drawerOpeningCash, setDrawerOpeningCash] = useState<number>(0);
-  const [envManaged, setEnvManaged] = useState(managedByEnv);
-  const [storageMode, setStorageMode] = useState<'cloud_kv' | 'local_file' | 'tmp_ephemeral' | null>(null);
   const [loadingError, setLoadingError] = useState<string | null>(null);
 
-  // Security & Reset Modal State
+  // Account & Reset Modal State
   const [securityModalOpen, setSecurityModalOpen] = useState(false);
-  const [currentPassword, setCurrentPassword] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmNewPassword, setConfirmNewPassword] = useState('');
-  const [savingPassword, setSavingPassword] = useState(false);
-  const [passwordFeedback, setPasswordFeedback] = useState<string | null>(null);
-  const [passwordError, setPasswordError] = useState<string | null>(null);
-
-  const [resetPasswordInput, setResetPasswordInput] = useState('');
+  const [resetConfirmText, setResetConfirmText] = useState('');
   const [resettingData, setResettingData] = useState(false);
   const [resetFeedback, setResetFeedback] = useState<string | null>(null);
   const [resetError, setResetError] = useState<string | null>(null);
 
-  const loadAdminData = useCallback(async () => {
-    try {
-      setLoadingError(null);
-      const data = await fetchAdminBootstrap(authToken);
-      setServerMenu(data.menuItems);
-      setOrders(data.orders);
-      setExpenses(data.expenses);
-      setDailyClosings(data.dailyClosings);
-      setMonthlyClosings(data.monthlyClosings);
-      setAdminSettings(data.storeSettings);
-      setDrawerOpenedAtIso(data.drawerOpenedAtIso);
-      setDrawerOpeningCash(data.drawerOpeningCash ?? 0);
-      setEnvManaged(data.managedByEnv);
-      setStorageMode(data.storageMode ?? null);
-      setMenuLoaded(true);
-    } catch (err) {
-      if (err instanceof UnauthorizedError) {
-        onLogout();
-        return;
-      }
-      setLoadingError(
-        err instanceof Error ? err.message : 'تعذر تحميل بيانات لوحة الإدارة.'
-      );
-    }
-  }, [authToken, onLogout]);
-
+  // Real-time Firestore onSnapshot listeners for all admin collections
   useEffect(() => {
-    void loadAdminData();
-  }, [loadAdminData]);
+    setLoadingError(null);
+    const unsubscribe = subscribeAdminCollections(
+      adminUser.uid,
+      isBootstrappedAdmin,
+      {
+        onMenuItems: (items) => {
+          setServerMenu(items);
+          setMenuLoaded(true);
+        },
+        onOrders: setOrders,
+        onExpenses: setExpenses,
+        onDailyClosings: setDailyClosings,
+        onMonthlyClosings: setMonthlyClosings,
+        onStoreSettings: setAdminSettings,
+        onCashDrawer: ({ drawerOpeningCash: cash, drawerOpenedAtIso: openedAt }) => {
+          setDrawerOpeningCash(cash);
+          setDrawerOpenedAtIso(openedAt);
+        },
+        onError: (msg) => {
+          setLoadingError(msg);
+        },
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [adminUser.uid, isBootstrappedAdmin]);
 
   const isUsingFallbackMenu = menuLoaded && serverMenu.length === 0;
   const effectiveMenu: MenuItem[] =
@@ -144,46 +133,10 @@ export function AdminDashboard({
   };
 
   const openSecurityModal = () => {
-    setPasswordFeedback(null);
-    setPasswordError(null);
     setResetFeedback(null);
     setResetError(null);
-    setCurrentPassword('');
-    setNewPassword('');
-    setConfirmNewPassword('');
-    setResetPasswordInput('');
+    setResetConfirmText('');
     setSecurityModalOpen(true);
-  };
-
-  const handleChangePassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setPasswordError(null);
-    setPasswordFeedback(null);
-
-    if (newPassword.length < 4) {
-      setPasswordError('يجب أن تتكون كلمة السر الجديدة من 4 أحرف أو أرقام على الأقل.');
-      return;
-    }
-    if (newPassword !== confirmNewPassword) {
-      setPasswordError('كلمتا السر الجديدتان غير متطابقتين.');
-      return;
-    }
-
-    setSavingPassword(true);
-    try {
-      const { token } = await changeAdminPassword(authToken, currentPassword, newPassword);
-      onTokenChange(token);
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmNewPassword('');
-      setPasswordFeedback('تم تغيير كلمة سر الإدارة بنجاح.');
-    } catch (err) {
-      setPasswordError(
-        err instanceof Error ? err.message : 'تعذر تغيير كلمة السر. تأكد من كلمة السر الحالية.'
-      );
-    } finally {
-      setSavingPassword(false);
-    }
   };
 
   const handleResetTestData = async (e: React.FormEvent) => {
@@ -191,22 +144,21 @@ export function AdminDashboard({
     setResetError(null);
     setResetFeedback(null);
 
-    if (!resetPasswordInput) {
-      setResetError('أدخل كلمة سر الإدارة لتأكيد مسح بيانات التجربة.');
+    if (resetConfirmText.trim() !== 'تصفير') {
+      setResetError('اكتب كلمة «تصفير» للتأكيد قبل مسح بيانات التجربة.');
       return;
     }
 
     setResettingData(true);
     try {
-      await resetTestData(authToken, resetPasswordInput);
-      setResetPasswordInput('');
+      await resetFirestoreTestData();
+      setResetConfirmText('');
       setResetFeedback(
-        'تم تصفير جميع الأوردرات والمصروفات وتقفيلات الحسابات بنجاح (مع الاحتفاظ بالمنيو والأسعار).'
+        'تم تصفير جميع الأوردرات والمصروفات وتقفيلات الحسابات من Firestore بنجاح (مع الاحتفاظ بالمنيو والأسعار).'
       );
-      await loadAdminData();
     } catch (err) {
       setResetError(
-        err instanceof Error ? err.message : 'كلمة السر غير صحيحة؛ لم يتم مسح أي بيانات.'
+        toFriendlyArabicError(err, 'تعذر تصفير بيانات التجربة. تأكد من صلاحية حساب المالك.')
       );
     } finally {
       setResettingData(false);
@@ -262,8 +214,8 @@ export function AdminDashboard({
             onClick={openSecurityModal}
             className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border border-[#DEDCD3] text-xs font-bold text-[#171916] hover:bg-[#F4F3EE] cursor-pointer"
           >
-            <KeyRound className="w-4 h-4 text-[#15803D]" />
-            <span>كلمة السر وتصفير التجربة</span>
+            <ShieldCheck className="w-4 h-4 text-[#15803D]" />
+            <span>الحساب وتصفير التجربة</span>
           </button>
 
           <button
@@ -281,7 +233,7 @@ export function AdminDashboard({
             className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#171916] text-white text-xs font-bold hover:bg-red-700 smooth-settle cursor-pointer"
           >
             <LogOut className="w-4 h-4" />
-            <span>قفل لوحة الإدارة</span>
+            <span>تسجيل الخروج</span>
           </button>
         </div>
       </aside>
@@ -342,8 +294,8 @@ export function AdminDashboard({
                 }}
                 className="w-full py-2.5 px-3 rounded-xl border border-[#DEDCD3] text-xs font-bold text-[#171916] flex items-center justify-center gap-2 cursor-pointer"
               >
-                <KeyRound className="w-4 h-4 text-[#15803D]" />
-                <span>كلمة السر وتصفير التجربة</span>
+                <ShieldCheck className="w-4 h-4 text-[#15803D]" />
+                <span>الحساب وتصفير التجربة</span>
               </button>
               <button
                 type="button"
@@ -359,7 +311,7 @@ export function AdminDashboard({
                 className="w-full py-2.5 px-3 rounded-xl bg-red-50 text-red-700 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
               >
                 <LogOut className="w-4 h-4" />
-                <span>قفل اللوحة</span>
+                <span>تسجيل الخروج</span>
               </button>
             </div>
           </div>
@@ -396,8 +348,8 @@ export function AdminDashboard({
               onClick={openSecurityModal}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#DEDCD3] text-xs font-bold text-[#171916] hover:bg-[#F4F3EE] whitespace-nowrap cursor-pointer"
             >
-              <KeyRound className="w-3.5 h-3.5 text-[#15803D]" />
-              <span className="hidden sm:inline">الأمان وكلمة السر</span>
+              <ShieldCheck className="w-3.5 h-3.5 text-[#15803D]" />
+              <span className="hidden sm:inline">الحساب والأمان</span>
             </button>
             <button
               type="button"
@@ -412,33 +364,22 @@ export function AdminDashboard({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#171916] text-white text-xs font-bold hover:bg-red-700 smooth-settle whitespace-nowrap cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />
-              <span>قفل اللوحة</span>
+              <span>خروج</span>
             </button>
           </div>
         </header>
 
         {/* Active View Content */}
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">
-          {storageMode === 'tmp_ephemeral' && (
-            <div className="mb-6 px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 text-xs sm:text-sm text-amber-950 flex items-start gap-2.5 no-print">
-              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
-              <span>
-                تنبيه مهم لحفظ البيانات على Vercel: قاعدة البيانات السحابية (Upstash Redis) غير
-                مربوطة بعد. قم بربطها من تبويب <strong>Storage</strong> في مشروعك على Vercel ثم
-                اعمل <strong>Redeploy</strong> لضمان حفظ الأوردرات والحسابات بشكل دائم.
-              </span>
-            </div>
-          )}
-
           {loadingError && (
             <div className="mb-6 px-4 py-3 rounded-xl bg-red-50 border border-red-200 text-sm text-red-900 flex items-center justify-between gap-3">
               <span>{loadingError}</span>
               <button
                 type="button"
-                onClick={() => void loadAdminData()}
+                onClick={() => setLoadingError(null)}
                 className="text-xs font-bold underline cursor-pointer shrink-0"
               >
-                إعادة المحاولة
+                إغلاق
               </button>
             </div>
           )}
@@ -449,9 +390,6 @@ export function AdminDashboard({
               orders={orders}
               dailyClosings={dailyClosings}
               settings={adminSettings}
-              authToken={authToken}
-              onDataChanged={loadAdminData}
-              onUnauthorized={onLogout}
             />
           )}
 
@@ -460,9 +398,6 @@ export function AdminDashboard({
               orders={orders}
               expenses={expenses}
               settings={adminSettings}
-              authToken={authToken}
-              onDataChanged={loadAdminData}
-              onUnauthorized={onLogout}
             />
           )}
 
@@ -475,9 +410,6 @@ export function AdminDashboard({
               drawerOpeningCash={drawerOpeningCash}
               onDrawerOpeningCashChange={setDrawerOpeningCash}
               settings={adminSettings}
-              authToken={authToken}
-              onDataChanged={loadAdminData}
-              onUnauthorized={onLogout}
             />
           )}
 
@@ -488,9 +420,6 @@ export function AdminDashboard({
               dailyClosings={dailyClosings}
               monthlyClosings={monthlyClosings}
               settings={adminSettings}
-              authToken={authToken}
-              onDataChanged={loadAdminData}
-              onUnauthorized={onLogout}
             />
           )}
 
@@ -505,28 +434,30 @@ export function AdminDashboard({
           {activeTab === 'menu' && (
             <MenuManagerView
               menuItems={effectiveMenu}
+              serverMenuIds={serverMenu.map((m) => m.id)}
               isUsingFallbackMenu={isUsingFallbackMenu}
               settings={adminSettings}
-              authToken={authToken}
-              onDataChanged={loadAdminData}
-              onPublicDataChanged={onPublicDataChanged}
-              onUnauthorized={onLogout}
             />
           )}
 
           {activeTab === 'settings' && (
             <StoreSettingsView
               settings={adminSettings}
-              authToken={authToken}
-              onDataChanged={loadAdminData}
-              onPublicDataChanged={onPublicDataChanged}
-              onUnauthorized={onLogout}
+              allData={{
+                menuItems: serverMenu,
+                orders,
+                expenses,
+                dailyClosings,
+                monthlyClosings,
+                drawerOpeningCash,
+                drawerOpenedAtIso,
+              }}
             />
           )}
         </main>
       </div>
 
-      {/* Security & Test Data Reset Modal */}
+      {/* Account Info & Test Data Reset Modal */}
       {securityModalOpen && (
         <div
           className="fixed inset-0 z-50 bg-black/45 flex items-center justify-center p-4 no-print"
@@ -538,7 +469,7 @@ export function AdminDashboard({
           >
             <div className="flex items-center justify-between pb-4 border-b border-[#EFECE4]">
               <h3 className="font-display text-lg font-bold text-[#171916]">
-                إعدادات الأمان وكلمة السر
+                حساب الإدارة وقاعدة البيانات
               </h3>
               <button
                 type="button"
@@ -549,138 +480,87 @@ export function AdminDashboard({
               </button>
             </div>
 
-            {/* Section 1: Change Password */}
+            {/* Section 1: Connected Firebase Admin Account */}
             <div className="space-y-3">
               <div className="flex items-center gap-2">
-                <KeyRound className="w-4 h-4 text-[#15803D]" />
+                <ShieldCheck className="w-4 h-4 text-[#15803D]" />
                 <h4 className="font-display text-sm font-bold text-[#171916]">
-                  تغيير كلمة سر لوحة الإدارة
+                  الحساب المتصل (Firebase Auth + Cloud Firestore)
                 </h4>
               </div>
+              <div className="p-4 rounded-xl bg-[#F5F4EE] border border-[#E7E5DE] text-xs space-y-1.5">
+                <p className="font-bold text-[#171916]">
+                  {adminUser.displayName || 'مدير فريستكانتو'}
+                </p>
+                <p className="font-mono-num text-[#52584D]" dir="ltr">
+                  {adminUser.email}
+                </p>
+                <p className="text-[#14532D] font-semibold">
+                  المزامنة اللحظية والتخزين المحلي (Offline Persistence) مفعّلان تلقائياً.
+                </p>
+              </div>
 
-              {envManaged ? (
-                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-950 leading-relaxed">
-                  كلمة السر مُعيّنة حالياً عبر متغير البيئة{' '}
-                  <strong dir="ltr">ADMIN_PASSWORD</strong>. لتغييرها، عدّل قيمة المتغير من
-                  إعدادات الاستضافة (Secrets / Vercel) ثم أعد التشغيل.
-                </div>
-              ) : (
-                <form onSubmit={handleChangePassword} className="space-y-3">
-                  {passwordFeedback && (
-                    <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2 font-semibold">
-                      <CheckCircle2 className="w-4 h-4 shrink-0" />
-                      <span>{passwordFeedback}</span>
-                    </div>
-                  )}
-                  {passwordError && (
-                    <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 font-semibold">
-                      {passwordError}
-                    </div>
-                  )}
-
-                  <div>
-                    <label className="block text-xs font-semibold text-[#52584D] mb-1">
-                      كلمة السر الحالية
-                    </label>
-                    <input
-                      type="password"
-                      required
-                      value={currentPassword}
-                      onChange={(e) => setCurrentPassword(e.target.value)}
-                      dir="ltr"
-                      className="w-full px-3.5 py-2.5 text-sm bg-[#FAFAF8] border border-[#DEDCD3] rounded-xl focus:outline-none focus:border-[#15803D]"
-                    />
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-[#52584D] mb-1">
-                        كلمة السر الجديدة
-                      </label>
-                      <input
-                        type="password"
-                        required
-                        minLength={4}
-                        maxLength={128}
-                        value={newPassword}
-                        onChange={(e) => setNewPassword(e.target.value)}
-                        dir="ltr"
-                        className="w-full px-3.5 py-2.5 text-sm bg-[#FAFAF8] border border-[#DEDCD3] rounded-xl focus:outline-none focus:border-[#15803D]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-[#52584D] mb-1">
-                        تأكيد كلمة السر الجديدة
-                      </label>
-                      <input
-                        type="password"
-                        required
-                        minLength={4}
-                        maxLength={128}
-                        value={confirmNewPassword}
-                        onChange={(e) => setConfirmNewPassword(e.target.value)}
-                        dir="ltr"
-                        className="w-full px-3.5 py-2.5 text-sm bg-[#FAFAF8] border border-[#DEDCD3] rounded-xl focus:outline-none focus:border-[#15803D]"
-                      />
-                    </div>
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={savingPassword}
-                    className="px-5 py-2.5 rounded-xl bg-[#15803D] text-white text-xs font-bold hover:bg-[#166534] disabled:opacity-60 cursor-pointer"
-                  >
-                    {savingPassword ? 'جاري التحديث...' : 'حفظ كلمة السر الجديدة'}
-                  </button>
-                </form>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setSecurityModalOpen(false);
+                  handleSelectTab('settings');
+                }}
+                className="w-full py-2.5 px-4 rounded-xl border border-[#15803D] text-[#14532D] bg-emerald-50/50 hover:bg-emerald-50 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Database className="w-4 h-4" />
+                <span>فتح أداة نقل واستيراد البيانات والنسخ الاحتياطي</span>
+              </button>
             </div>
 
             {/* Section 2: Reset Test Data */}
-            <div className="pt-5 border-t border-[#EFECE4] space-y-3">
-              <div className="flex items-center gap-2">
-                <RotateCcw className="w-4 h-4 text-red-700" />
-                <h4 className="font-display text-sm font-bold text-[#171916]">
-                  تصفير بيانات التجربة قبل التشغيل الفعلي
-                </h4>
-              </div>
-              <div className="p-3.5 rounded-xl bg-red-50/70 border border-red-200 text-xs text-red-950 flex items-start gap-2.5 leading-relaxed">
-                <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
-                <span>
-                  يمسح هذا الإجراء جميع الأوردرات والمصروفات وتقفيلات الحساب اليومي والشهري
-                  فقط، مع الإبقاء على أصناف المنيو والأسعار كما هي.
-                </span>
-              </div>
-
-              {resetFeedback && (
-                <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2 font-semibold">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span>{resetFeedback}</span>
+            {isBootstrappedAdmin && (
+              <div className="pt-5 border-t border-[#EFECE4] space-y-3">
+                <div className="flex items-center gap-2">
+                  <RotateCcw className="w-4 h-4 text-red-700" />
+                  <h4 className="font-display text-sm font-bold text-[#171916]">
+                    تصفير بيانات التجربة قبل التشغيل الفعلي
+                  </h4>
                 </div>
-              )}
-              {resetError && (
-                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 font-semibold">
-                  {resetError}
+                <div className="p-3.5 rounded-xl bg-red-50/70 border border-red-200 text-xs text-red-950 flex items-start gap-2.5 leading-relaxed">
+                  <AlertTriangle className="w-4 h-4 text-red-700 shrink-0 mt-0.5" />
+                  <span>
+                    يمسح هذا الإجراء جميع الأوردرات والمصروفات وتقفيلات الحساب اليومي والشهري
+                    فقط من Firestore، مع الإبقاء على أصناف المنيو والأسعار وبيانات المحل كما هي.
+                  </span>
                 </div>
-              )}
 
-              <form onSubmit={handleResetTestData} className="flex flex-col sm:flex-row gap-2.5">
-                <input
-                  type="password"
-                  required
-                  value={resetPasswordInput}
-                  onChange={(e) => setResetPasswordInput(e.target.value)}
-                  placeholder="أدخل كلمة سر الإدارة للتأكيد"
-                  dir="ltr"
-                  className="flex-1 px-3.5 py-2.5 text-sm bg-[#FAFAF8] border border-[#DEDCD3] rounded-xl focus:outline-none focus:border-red-600"
-                />
-                <button
-                  type="submit"
-                  disabled={resettingData}
-                  className="px-4 py-2.5 rounded-xl bg-red-700 text-white text-xs font-bold hover:bg-red-800 disabled:opacity-60 whitespace-nowrap cursor-pointer"
-                >
-                  {resettingData ? 'جاري التصفير...' : 'تصفير بيانات التجربة'}
-                </button>
-              </form>
-            </div>
+                {resetFeedback && (
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2 font-semibold">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>{resetFeedback}</span>
+                  </div>
+                )}
+                {resetError && (
+                  <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 font-semibold">
+                    {resetError}
+                  </div>
+                )}
+
+                <form onSubmit={handleResetTestData} className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    type="text"
+                    required
+                    value={resetConfirmText}
+                    onChange={(e) => setResetConfirmText(e.target.value)}
+                    placeholder="اكتب كلمة «تصفير» للتأكيد"
+                    className="flex-1 px-3.5 py-2.5 text-sm bg-[#FAFAF8] border border-[#DEDCD3] rounded-xl focus:outline-none focus:border-red-600"
+                  />
+                  <button
+                    type="submit"
+                    disabled={resettingData}
+                    className="px-4 py-2.5 rounded-xl bg-red-700 text-white text-xs font-bold hover:bg-red-800 disabled:opacity-60 whitespace-nowrap cursor-pointer"
+                  >
+                    {resettingData ? 'جاري التصفير...' : 'تصفير بيانات التجربة'}
+                  </button>
+                </form>
+              </div>
+            )}
           </div>
         </div>
       )}

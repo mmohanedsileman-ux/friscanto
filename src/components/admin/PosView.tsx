@@ -36,7 +36,11 @@ import {
   type StoreSettings,
 } from '../../types';
 import { resolveItemImage } from '../../data/defaultMenu';
-import { createOrder, UnauthorizedError, updateOrderStatus } from '../../lib/api';
+import {
+  createFirestoreOrder,
+  updateFirestoreOrderStatus,
+} from '../../lib/firestoreService';
+import { toFriendlyArabicError } from '../../lib/firebase';
 import { SafeImage } from '../SafeImage';
 
 interface PosViewProps {
@@ -44,9 +48,6 @@ interface PosViewProps {
   orders: Order[];
   dailyClosings: DailyClosing[];
   settings: StoreSettings;
-  authToken: string;
-  onDataChanged: () => Promise<void>;
-  onUnauthorized: () => void;
 }
 
 export const RECEIPT_COPIES = 2;
@@ -81,9 +82,6 @@ export function PosView({
   orders,
   dailyClosings,
   settings,
-  authToken,
-  onDataChanged,
-  onUnauthorized,
 }: PosViewProps) {
   const [subView, setSubView] = useState<'new_order' | 'today_orders'>('new_order');
   const [ordersScope, setOrdersScope] = useState<'open_drawer' | 'today' | 'all'>('open_drawer');
@@ -483,26 +481,24 @@ export function PosView({
     }));
 
     try {
-      const { order } = await createOrder(authToken, {
-        dateKey,
-        monthKey,
-        orderType,
-        paymentMethod,
-        items: orderItems,
-        discount: Number(discount.toFixed(2)),
-        customerName: customerName.trim().slice(0, 100),
-        notes: notes.trim().slice(0, 300),
-      });
+      const { order } = await createFirestoreOrder(
+        {
+          dateKey,
+          monthKey,
+          orderType,
+          paymentMethod,
+          items: orderItems,
+          discount: Number(discount.toFixed(2)),
+          customerName: customerName.trim().slice(0, 100),
+          notes: notes.trim().slice(0, 300),
+        },
+        orders
+      );
       setReceiptOrder(order);
       clearCart();
       setFeedback(`تم تسجيل الأوردر ${order.orderNumber} بنجاح`);
-      await onDataChanged();
     } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        onUnauthorized();
-        return;
-      }
-      setErrorMsg(error instanceof Error ? error.message : 'تعذر تسجيل الأوردر.');
+      setErrorMsg(toFriendlyArabicError(error, 'تعذر تسجيل الأوردر.'));
     } finally {
       setSubmitting(false);
     }
@@ -511,14 +507,9 @@ export function PosView({
   const handleUpdateOrderStatus = async (order: Order, nextStatus: OrderStatus) => {
     setErrorMsg(null);
     try {
-      await updateOrderStatus(authToken, order.id, nextStatus);
-      await onDataChanged();
+      await updateFirestoreOrderStatus(order.id, nextStatus);
     } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        onUnauthorized();
-        return;
-      }
-      setErrorMsg(error instanceof Error ? error.message : 'تعذر تحديث حالة الأوردر.');
+      setErrorMsg(toFriendlyArabicError(error, 'تعذر تحديث حالة الأوردر.'));
     }
   };
 

@@ -57,12 +57,16 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallbackDenylist: [/^\/api\//],
           runtimeCaching: [
             {
-              // Strictly never cache authentication or admin/accounting API responses
-              urlPattern: ({url}) => url.pathname.startsWith('/api/'),
+              // Strictly never cache authentication, Firestore, or legacy API responses in SW (Firestore handles its own IndexedDB offline persistence)
+              urlPattern: ({url}) =>
+                url.pathname.startsWith('/api/') ||
+                url.hostname.endsWith('googleapis.com') ||
+                url.hostname.endsWith('firebaseapp.com'),
               handler: 'NetworkOnly',
             },
             {

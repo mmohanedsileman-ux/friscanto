@@ -25,12 +25,12 @@ import {
   type StoreSettings,
 } from '../../types';
 import {
-  closeDrawerManually,
-  createExpense,
-  deleteExpense,
-  saveDrawerOpeningCash,
-  UnauthorizedError,
-} from '../../lib/api';
+  closeFirestoreDrawerManually,
+  createFirestoreExpense,
+  deleteFirestoreExpense,
+  saveFirestoreDrawerOpeningCash,
+} from '../../lib/firestoreService';
+import { toFriendlyArabicError } from '../../lib/firebase';
 
 interface DailyClosingViewProps {
   orders: Order[];
@@ -40,9 +40,6 @@ interface DailyClosingViewProps {
   drawerOpeningCash: number;
   onDrawerOpeningCashChange: (next: number) => void;
   settings: StoreSettings;
-  authToken: string;
-  onDataChanged: () => Promise<void>;
-  onUnauthorized: () => void;
 }
 
 function formatDateTimeArabic(iso?: string): string {
@@ -77,9 +74,6 @@ export function DailyClosingView({
   drawerOpeningCash,
   onDrawerOpeningCashChange,
   settings,
-  authToken,
-  onDataChanged,
-  onUnauthorized,
 }: DailyClosingViewProps) {
   const todayKey = getLocalDateKey();
 
@@ -120,23 +114,17 @@ export function DailyClosingView({
       }
       setOpeningCashStatus('saving');
       try {
-        const res = await saveDrawerOpeningCash(authToken, safe);
+        const res = await saveFirestoreDrawerOpeningCash(safe, drawerOpenedAtIso);
         lastSavedOpeningRef.current = res.drawerOpeningCash;
         pendingOpeningRef.current = null;
         onDrawerOpeningCashChange(res.drawerOpeningCash);
         setOpeningCashStatus('saved');
       } catch (error) {
-        if (error instanceof UnauthorizedError) {
-          onUnauthorized();
-          return;
-        }
         setOpeningCashStatus('idle');
-        setErrorMsg(
-          error instanceof Error ? error.message : 'تعذر حفظ رصيد بداية الدرج.'
-        );
+        setErrorMsg(toFriendlyArabicError(error, 'تعذر حفظ رصيد بداية الدرج.'));
       }
     },
-    [authToken, onDrawerOpeningCashChange, onUnauthorized]
+    [drawerOpenedAtIso, onDrawerOpeningCashChange]
   );
 
   // Flush any pending unsaved opening cash if user navigates away before debounce fires
@@ -146,13 +134,18 @@ export function DailyClosingView({
         window.clearTimeout(saveTimerRef.current);
         saveTimerRef.current = null;
       }
-      if (pendingOpeningRef.current !== null && pendingOpeningRef.current !== lastSavedOpeningRef.current) {
+      if (
+        pendingOpeningRef.current !== null &&
+        pendingOpeningRef.current !== lastSavedOpeningRef.current
+      ) {
         const amountToFlush = pendingOpeningRef.current;
         pendingOpeningRef.current = null;
-        void saveDrawerOpeningCash(authToken, amountToFlush).catch(() => undefined);
+        void saveFirestoreDrawerOpeningCash(amountToFlush, drawerOpenedAtIso).catch(
+          () => undefined
+        );
       }
     };
-  }, [authToken]);
+  }, [drawerOpenedAtIso]);
 
   const handleOpeningCashChange = (raw: string) => {
     setOpeningCashInput(raw);
@@ -360,7 +353,7 @@ export function DailyClosingView({
     const monthKey = nowKey.slice(0, 7);
 
     try {
-      await createExpense(authToken, {
+      await createFirestoreExpense({
         dateKey: nowKey,
         monthKey,
         title: expTitle.trim().slice(0, 120),
@@ -372,13 +365,8 @@ export function DailyClosingView({
       setExpTitle('');
       setExpAmount('');
       setExpNotes('');
-      await onDataChanged();
     } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        onUnauthorized();
-        return;
-      }
-      setErrorMsg(error instanceof Error ? error.message : 'تعذر تسجيل المصروف.');
+      setErrorMsg(toFriendlyArabicError(error, 'تعذر تسجيل المصروف.'));
     } finally {
       setAddingExpense(false);
     }
@@ -387,14 +375,9 @@ export function DailyClosingView({
   const handleDeleteExpense = async (expenseId: string) => {
     setErrorMsg(null);
     try {
-      await deleteExpense(authToken, expenseId);
-      await onDataChanged();
+      await deleteFirestoreExpense(expenseId);
     } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        onUnauthorized();
-        return;
-      }
-      setErrorMsg(error instanceof Error ? error.message : 'تعذر حذف المصروف.');
+      setErrorMsg(toFriendlyArabicError(error, 'تعذر حذف المصروف.'));
     }
   };
 
@@ -409,13 +392,19 @@ export function DailyClosingView({
       actualCashInput.trim() === '' ? null : Math.max(0, Number(actualCashInput) || 0);
 
     try {
-      const { dailyClosing } = await closeDrawerManually(authToken, {
-        dateKey: closingDateKey || todayKey,
-        openingCash: Number(parsedOpening.toFixed(2)),
-        actualCash: parsedActual !== null ? Number(parsedActual.toFixed(2)) : null,
-        shiftLabel: shiftLabelInput.trim().slice(0, 80),
-        notes: closingNotes.trim().slice(0, 400),
-      });
+      const { dailyClosing } = await closeFirestoreDrawerManually(
+        {
+          dateKey: closingDateKey || todayKey,
+          openingCash: Number(parsedOpening.toFixed(2)),
+          actualCash: parsedActual !== null ? Number(parsedActual.toFixed(2)) : null,
+          shiftLabel: shiftLabelInput.trim().slice(0, 80),
+          notes: closingNotes.trim().slice(0, 400),
+        },
+        orders,
+        expenses,
+        dailyClosings,
+        drawerOpenedAtIso
+      );
 
       if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
@@ -437,13 +426,8 @@ export function DailyClosingView({
           settings.currency
         )}) بتاريخ ${dailyClosing.dateKey} بنجاح. بدأ درج مفتوح جديد الآن.`
       );
-      await onDataChanged();
     } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        onUnauthorized();
-        return;
-      }
-      setErrorMsg(error instanceof Error ? error.message : 'تعذر تقفيل الدرج.');
+      setErrorMsg(toFriendlyArabicError(error, 'تعذر تقفيل الدرج.'));
     } finally {
       setSavingClosing(false);
     }
